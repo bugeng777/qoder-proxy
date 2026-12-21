@@ -121,6 +121,116 @@ function findPythonWithYaml(hermesHome) {
   return null;
 }
 
+function splitTopLevelYamlSections(text) {
+  const lines = text.split(/\r?\n/);
+  const sections = [];
+  let current = { key: null, lines: [] };
+  for (const line of lines) {
+    const m = /^([A-Za-z0-9_.-]+):(.*)$/.exec(line);
+    if (m) {
+      if (current.key !== null || current.lines.length) sections.push(current);
+      current = { key: m[1], lines: [line] };
+    } else {
+      current.lines.push(line);
+    }
+  }
+  if (current.key !== null || current.lines.length) sections.push(current);
+  return sections;
+}
+
+function updateConfigYamlPureNode(existing, spec, baseUrl) {
+  const knownMap = new Map([...spec.knownModels].map(k => [k.toLowerCase(), k]));
+  const sections = existing.trim() ? splitTopLevelYamlSections(existing) : [];
+
+  // 1. Update or create top-level `model:` section
+  let modelSec = sections.find(s => s.key === 'model');
+  const existingModelEntries = [];
+  const existingModelMap = new Map();
+  if (modelSec) {
+    for (const line of modelSec.lines.slice(1)) {
+      const kv = /^\s{2}([A-Za-z0-9_.-]+):\s*(.*)$/.exec(line);
+      if (kv) {
+        existingModelEntries.push([kv[1], kv[2].trim()]);
+        existingModelMap.set(kv[1], kv[2].trim().replace(/^['"]|['"]$/g, ''));
+      }
+    }
+  }
+  const curDefault = existingModelMap.get('default') || '';
+  const chosenModel = curDefault && (!knownMap.size || knownMap.has(curDefault.toLowerCase()))
+    ? (knownMap.get(curDefault.toLowerCase()) || curDefault)
+    : spec.model;
+  const effectiveSpec = chosenModel === spec.model ? spec : loadDefaultModelSpec(chosenModel);
+
+  const modelOrder = ['default', 'provider', 'base_url', 'api_mode', 'context_length', 'max_tokens', 'supports_vision'];
+  const modelValues = new Map([
+    ['default', chosenModel],
+    ['provider', 'custom'],
+    ['base_url', baseUrl],
+    ['api_mode', existingModelMap.get('api_mode') || 'chat_completions'],
+    ['context_length', String(effectiveSpec.context_length)],
+    ['max_tokens', String(effectiveSpec.max_tokens)],
+    ['supports_vision', effectiveSpec.supports_vision ? 'true' : 'false'],
+  ]);
+  const newModelLines = ['model:'];
+  for (const k of modelOrder) newModelLines.push(`  ${k}: ${modelValues.get(k)}`);
+  for (const [k, rawV] of existingModelEntries) {
+    if (!modelValues.has(k)) newModelLines.push(`  ${k}: ${rawV}`);
+  }
+  if (modelSec) {
+    modelSec.lines = newModelLines;
+  } else {
+    sections.unshift({ key: 'model', lines: newModelLines });
+  }
+
+  // 2. Update or create top-level `plugins:` section (preserve all existing enabled/disabled items)
+  let pluginsSec = sections.find(s => s.key === 'plugins');
+  if (!pluginsSec) {
+    sections.push({
+      key: 'plugins',
+      lines: ['plugins:', '  enabled:', '    - qoder-proxy', '  disabled: []'],
+    });
+  } else {
+    const enabled = [];
+    const disabled = [];
+    const otherLines = [];
+    let sub = null;
+    for (const line of pluginsSec.lines.slice(1)) {
+      if (/^\s{2}enabled:\s*\[\s*\]\s*$/.test(line)) { sub = null; continue; }
+      if (/^\s{2}disabled:\s*\[\s*\]\s*$/.test(line)) { sub = null; continue; }
+      if (/^\s{2}enabled:\s*$/.test(line)) { sub = 'enabled'; continue; }
+      if (/^\s{2}disabled:\s*$/.test(line)) { sub = 'disabled'; continue; }
+      const item = /^\s*-\s*([^\s#]+)\s*$/.exec(line);
+      if (item && sub === 'enabled') { enabled.push(item[1]); continue; }
+      if (item && sub === 'disabled') { disabled.push(item[1]); continue; }
+      if (/^\s{2}[A-Za-z0-9_.-]+:/.test(line)) sub = null;
+      if (line.trim()) otherLines.push(line);
+    }
+    if (!enabled.includes('qoder-proxy')) enabled.push('qoder-proxy');
+    const cleanDisabled = disabled.filter(x => x !== 'qoder-proxy');
+    const rebuilt = ['plugins:'];
+    if (enabled.length) {
+      rebuilt.push('  enabled:');
+      for (const p of enabled) rebuilt.push(`    - ${p}`);
+    } else {
+      rebuilt.push('  enabled: []');
+    }
+    if (cleanDisabled.length) {
+      rebuilt.push('  disabled:');
+      for (const p of cleanDisabled) rebuilt.push(`    - ${p}`);
+    } else {
+      rebuilt.push('  disabled: []');
+    }
+    rebuilt.push(...otherLines);
+    pluginsSec.lines = rebuilt;
+  }
+
+  const output = sections
+    .map(s => s.lines.join('\n').replace(/\n+$/, ''))
+    .filter(Boolean)
+    .join('\n') + '\n';
+  return { yaml: output, model: chosenModel };
+}
+
 function updateConfigYaml(configPath, spec, { baseUrl = DEFAULT_BASE_URL, hermesHome }) {
   const py = findPythonWithYaml(hermesHome);
   const existing = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '';
@@ -145,7 +255,6 @@ if not isinstance(model_cfg, dict):
     data["model"] = model_cfg
 
 cur_default = str(model_cfg.get("default") or "").strip()
-# Keep an already-valid Qoder model selection; otherwise adopt proxy default.
 if cur_default and (not known or cur_default.lower() in known):
     chosen_model = known.get(cur_default.lower(), cur_default)
 else:
@@ -191,38 +300,9 @@ print(json.dumps({"yaml": out, "model": chosen_model}))
     return parsed.model;
   }
 
-  // Fallback for minimal environments without PyYAML (creates clean YAML if empty).
-  if (!existing.trim()) {
-    const fresh = [
-      'model:',
-      `  default: ${spec.model}`,
-      '  provider: custom',
-      `  base_url: ${baseUrl}`,
-      '  api_mode: chat_completions',
-      `  context_length: ${spec.context_length}`,
-      `  max_tokens: ${spec.max_tokens}`,
-      `  supports_vision: ${spec.supports_vision ? 'true' : 'false'}`,
-      'plugins:',
-      '  enabled:',
-      '    - qoder-proxy',
-      '  disabled: []',
-      '',
-    ].join('\n');
-    atomicWrite(configPath, fresh);
-    return spec.model;
-  }
-
-  // Minimal line-preserving fallback: append plugins.enabled if missing.
-  let next = existing;
-  if (!/^\s*-\s*qoder-proxy\s*$/m.test(next)) {
-    if (/^plugins:\s*$/m.test(next) && /^\s+enabled:\s*$/m.test(next)) {
-      next = next.replace(/^(\s+enabled:\s*)$/m, '$1\n    - qoder-proxy');
-    } else {
-      next = `${next.trimEnd()}\nplugins:\n  enabled:\n    - qoder-proxy\n`;
-    }
-  }
-  atomicWrite(configPath, next);
-  return spec.model;
+  const pure = updateConfigYamlPureNode(existing, spec, baseUrl);
+  atomicWrite(configPath, pure.yaml);
+  return pure.model;
 }
 
 function syncApiKeyEnv(hermesHome, { writeEnv = true } = {}) {

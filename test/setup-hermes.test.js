@@ -55,6 +55,37 @@ test('setupHermes preserves existing user config and is idempotent on repeat run
     assert.match(yaml, /-\s*weixin/);
     assert.match(yaml, /-\s*qqbot/);
     assert.equal((yaml.match(/-\s*qoder-proxy/g) || []).length, 1);
+    assert.match(yaml, /base_url:\s*http:\/\/127\.0\.0\.1:8317\/v1/);
+    assert.match(yaml, /disabled:\s*\[\]/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('setupHermes migrates non-Qoder existing config.yaml cleanly in pure Node mode', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-migrate-'));
+  try {
+    const cfgPath = path.join(tmp, 'config.yaml');
+    fs.writeFileSync(cfgPath, [
+      'model:',
+      '  default: claude-sonnet-4',
+      '  provider: anthropic',
+      'approvals:',
+      '  mode: smart',
+      'plugins:',
+      '  enabled:',
+      '    - weixin',
+      '  disabled: []',
+      '',
+    ].join('\n'));
+    const res = setupHermes({ hermesHome: tmp, model: 'Qwen4-Max', writeEnv: false });
+    assert.equal(res.ok, true);
+    const yaml = fs.readFileSync(cfgPath, 'utf8');
+    assert.match(yaml, /provider:\s*custom/);
+    assert.match(yaml, /base_url:\s*http:\/\/127\.0\.0\.1:8317\/v1/);
+    assert.match(yaml, /-\s*weixin/);
+    assert.match(yaml, /-\s*qoder-proxy/);
+    assert.match(yaml, /mode:\s*smart/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

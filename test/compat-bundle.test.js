@@ -105,3 +105,34 @@ test('GET /v1/qoder/compat returns versioned bundle with 1h refresh & ETag 304 s
     MODELS.splice(0, MODELS.length, ...prev);
   }
 });
+
+test('direct streaming (tools=0) with usage/ratio does not throw ERR_HTTP_HEADERS_SENT', async () => {
+  const prev = MODELS.splice(0, MODELS.length, { id: 'DeepSeek-Flash', cliModel: 'DeepSeek-Flash', cliVersion: '1.1.114' });
+  const fakeRunner = {
+    async runQoderCnCliStream({ onDelta, onUsage }) {
+      onDelta('OK');
+      if (onUsage) onUsage({ input_tokens: 0, output_tokens: 0, context_usage_ratio: 0.01 });
+      return 'OK';
+    },
+  };
+  const key = 'test-stream-key';
+  const app = localApp(key, fakeRunner);
+  const server = http.createServer(app);
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  try {
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'DeepSeek-Flash', stream: true, messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    assert.equal(res.status, 200);
+    const sse = await res.text();
+    assert.doesNotMatch(sse, /ERR_HTTP_HEADERS_SENT|"error"/);
+    assert.match(sse, /"content":"OK"/);
+    assert.match(sse, /"finish_reason":"stop"/);
+    assert.match(sse, /data: \[DONE\]/);
+  } finally {
+    await new Promise(r => server.close(r));
+    MODELS.splice(0, MODELS.length, ...prev);
+  }
+});

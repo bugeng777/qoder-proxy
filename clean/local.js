@@ -340,9 +340,9 @@ function localApp(key, runner = cli, prefs = preferences()) {
         const prompt_tokens = Math.max(1, Math.round(ratioUsage * (opts.contextWindow || 200000)));
         const completion_tokens = Math.max(1, Math.ceil(Buffer.byteLength(content || '', 'utf8') / 4));
         usage = { prompt_tokens, completion_tokens, total_tokens: prompt_tokens + completion_tokens };
-        res.set('X-Qoder-Usage-Source', 'ratio_estimate');
+        if (!res.headersSent) res.set('X-Qoder-Usage-Source', 'ratio_estimate');
       } else if (usage) {
-        res.set('X-Qoder-Usage-Source', 'exact');
+        if (!res.headersSent) res.set('X-Qoder-Usage-Source', 'exact');
       }
       const result = createChatCompletion({model,content,parsedOutput});
       if (limited) result.choices[0].finish_reason = 'length';
