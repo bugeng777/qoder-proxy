@@ -28,6 +28,22 @@
 
 本项目把 Qoder CLI（`qoderclicn` 或 `qodercli`）适配为仅供本机访问的 OpenAI / Anthropic 兼容 HTTP 接口，用于研究不同客户端协议、消息格式、流式响应和工具调用格式之间的差异。
 
+### 本地 8317 代理与 Hermes Agent 零侵入接入
+
+本项目包含独立本地代理入口（`scripts/local-api.sh`，监听 `http://127.0.0.1:8317/v1`）、19 模型能力探测与 macOS 菜单栏控制面板，以及零侵入 [Hermes Agent 插件](hermes-plugin/README.md)（不改动 Hermes 核心源码，随时无痛 `hermes update`）。
+
+- **方式 A（离线/全自动一键注入，推荐）**：启动代理后执行以下命令，或在 macOS 菜单栏 `Q` 图标点击 **「一键接入 Hermes」**：
+  ```bash
+  ./scripts/local-api.sh start
+  ./scripts/local-api.sh setup-hermes
+  ```
+  自动把 `hermes-plugin/` 注入 Hermes 状态目录、配置 `http://127.0.0.1:8317/v1` 与模型最大上下文/输出上限，并启用每 1 小时自动拉取 `/v1/qoder/compat` 兼容规则的插件。
+- **方式 B（全新 Hermes 官方 CLI 在线安装插件）**：
+  ```bash
+  hermes plugins install bugeng777/qoder-proxy/hermes-plugin
+  ```
+- **对话内切换模型**：接入后在微信/QQ/移动端直接发 `我要切换模型`、`切换模型 Qwen4-Max`、`384K输出`、`思考可控` 或序号回复即可切换，发 `/qoder-sync` 可立刻刷新代理端兼容规则。详细说明见 [LOCAL-API.md](LOCAL-API.md) 与 [hermes-plugin/README.md](hermes-plugin/README.md)。
+
 支持两个后端：
 
 - **CN 后端**：`qoderclicn`，对接 qoder.com.cn

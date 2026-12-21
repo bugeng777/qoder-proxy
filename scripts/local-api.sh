@@ -27,5 +27,6 @@ case "${1:-start}" in
   stop) launchctl remove "$label" ;;
   status) curl -fsS http://127.0.0.1:8317/health ;;
   copy-key) tr -d '\n' < "$state/api-key" | pbcopy ;;
-  *) echo 'start | stop | status | copy-key'; exit 1 ;;
+  setup-hermes) shift; exec "$(command -v node)" "$root/scripts/setup-hermes.js" "$@" ;;
+  *) echo 'start | stop | status | copy-key | setup-hermes'; exit 1 ;;
 esac

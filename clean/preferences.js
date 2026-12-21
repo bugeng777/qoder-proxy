@@ -124,10 +124,25 @@ function connectMenu(child,prefs) {
   lines.on('line',line=>{
     let error;
     let saved = false;
+    let hermesResult;
     try {
       const message = JSON.parse(line);
       if (message.save) { prefs.save(message.save); saved=true; }
-    } catch(e) { error = e instanceof AppError ? e.message : '设置保存失败，请检查配置文件'; }
+      if (message.setupHermes) {
+        const { setupHermes } = require('../scripts/setup-hermes');
+        const info = setupHermes();
+        hermesResult = {
+          ok: true,
+          message: `已注入插件到 ${info.pluginDir}\n当前模型：${info.model}（上下文 ${info.contextLength.toLocaleString('en-US')} / 输出 ${info.maxTokens.toLocaleString('en-US')}）\n兼容规则将每 1 小时自动同步，重启 Hermes 网关后生效。`,
+        };
+      }
+    } catch(e) {
+      if (line.includes('setupHermes')) {
+        hermesResult = { ok: false, message: `注入 Hermes 失败：${e.message || '请检查配置文件'}` };
+      } else {
+        error = e instanceof AppError ? e.message : '设置保存失败，请检查配置文件';
+      }
+    }
     const models = MODELS.map(m => {
       const cap = m.capabilities;
       return {
@@ -145,7 +160,7 @@ function connectMenu(child,prefs) {
         probedAt: m.probedAt ?? null,
       };
     });
-    if (child.stdin.writable) child.stdin.write(JSON.stringify({models,config:prefs.config,stats:prefs.stats,error,saved})+'\n');
+    if (child.stdin.writable) child.stdin.write(JSON.stringify({models,config:prefs.config,stats:prefs.stats,error,saved,hermesResult})+'\n');
   });
 }
 module.exports = {preferences,resolveOptions,resolveRequest,connectMenu};

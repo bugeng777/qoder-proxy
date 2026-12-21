@@ -78,12 +78,17 @@ struct Metrics: Decodable {
     var models: [Counts]
     var last: Latest?
 }
+struct HermesSetupResult: Decodable {
+    var ok: Bool
+    var message: String
+}
 struct Snapshot: Decodable {
     var models: [Available]
     var config: Configuration
     var stats: Metrics
     var saved: Bool
     var error: String?
+    var hermesResult: HermesSetupResult?
 }
 
 @MainActor
@@ -94,6 +99,7 @@ final class PanelStore: ObservableObject {
     @Published var tab = 0
     @Published var notice = ""
     @Published var saving = false
+    var onHermesSetupResult: ((HermesSetupResult) -> Void)?
     private var window: NSWindow?
     private var timer: Timer?
 
@@ -117,10 +123,14 @@ final class PanelStore: ObservableObject {
             saving = false
             notice = value.error ?? "已保存，新请求生效"
         }
+        if let result = value.hermesResult {
+            onHermesSetupResult?(result)
+        }
         snapshot = value
     }
 
     func refresh() { print("{}"); fflush(stdout) }
+    func setupHermes() { print("{\"setupHermes\":true}"); fflush(stdout) }
     func save() {
         guard let data = try? JSONEncoder().encode(["save":draft]) else { return }
         saving = true

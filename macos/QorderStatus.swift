@@ -38,6 +38,8 @@ final class ProxyStatus: NSObject, NSApplicationDelegate {
         add("代理设置…", "slider.horizontal.3", #selector(openSettings))
         add("请求统计", "chart.bar", #selector(openStats))
         menu.addItem(.separator())
+        add("一键接入 Hermes", "puzzlepiece.extension", #selector(setupHermes))
+        menu.addItem(.separator())
         add("重启代理", "arrow.clockwise", #selector(restartProxy))
         add("关闭代理", "power", #selector(stopProxy))
         item.menu = menu
@@ -54,12 +56,16 @@ final class ProxyStatus: NSObject, NSApplicationDelegate {
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.check() }
         }
+        panel.onHermesSetupResult = { [weak self] result in
+            self?.report(result.ok ? "Hermes 接入完成" : "Hermes 接入失败", info: result.message)
+        }
         panel.start()
     }
 
     @objc private func openModels() { panel.show(2) }
     @objc private func openSettings() { panel.show(0) }
     @objc private func openStats() { panel.show(1) }
+    @objc private func setupHermes() { panel.setupHermes() }
 
     @objc private func copyAddress() {
         NSPasteboard.general.clearContents()
@@ -81,9 +87,10 @@ final class ProxyStatus: NSObject, NSApplicationDelegate {
         if !board.setString(key, forType: .string) { report("复制失败") }
     }
 
-    private func report(_ message: String) {
+    private func report(_ message: String, info: String? = nil) {
         let alert = NSAlert()
         alert.messageText = message
+        if let info { alert.informativeText = info }
         alert.runModal()
     }
 
