@@ -4,8 +4,9 @@ Zero-invasion plugin that connects Hermes Agent to local Qoder Proxy (`http://12
 
 ## Features
 
+- **Intent-Driven Skill + Native Tools (`qoder-proxy:model-switcher`)**: Registers a built-in Hermes Skill and two approval-free tools (`qoder_list_models`, `qoder_switch_model`) so the agent naturally understands arbitrary requests like *"给我看看支持 384K 输出且能看图的模型"* or *"省点额度换个经济点的模型"* without running shell commands.
 - **Hourly Compatibility Sync (`GET /v1/qoder/compat`)**: Automatically syncs verified model capabilities, 6 filter tabs, and declarative output sanitizers every 1 hour (`ETag` / `304 Not Modified` + local cache).
-- **Interactive Chat Model Switcher (`POST /v1/qoder/chat-command`)**: Send `我要切换模型`, `切换模型 Qwen4-Max`, `384K输出`, `思考可控`, or numbered replies (`7`, `7 200k 思考关`) in any Hermes chat client (WeChat, QQ, Mobile App, Telegram, etc.).
+- **Fast Shortcut Commands (`POST /v1/qoder/chat-command`)**: Explicit terse commands (`切换模型 Qwen4-Max`, `/qoder-model`, numbered replies) still execute instantly with zero LLM tokens.
 - **Automatic Per-Model Limits (`llm_request` middleware)**: Injects each model's verified `max_tokens`, `extra_body.context_window`, and optional `extra_body.thinking` on every turn (Gateway, CLI, Subagents, Cron).
 - **Slash Commands**: `/qoder-sync` (force immediate refresh) and `/qoder-model` (open 19-model menu or switch directly).
 

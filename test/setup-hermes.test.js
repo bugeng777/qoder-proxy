@@ -15,6 +15,7 @@ test('setupHermes initializes a brand-new Hermes directory cleanly', () => {
     assert.equal(res.hermesHome, tmp);
     assert.ok(fs.existsSync(path.join(tmp, 'plugins', 'qoder-proxy', 'plugin.yaml')));
     assert.ok(fs.existsSync(path.join(tmp, 'plugins', 'qoder-proxy', '__init__.py')));
+    assert.ok(fs.existsSync(path.join(tmp, 'plugins', 'qoder-proxy', 'skills', 'model-switcher', 'SKILL.md')));
     const yaml = fs.readFileSync(path.join(tmp, 'config.yaml'), 'utf8');
     assert.match(yaml, /default:\s*Qwen4-Max/);
     assert.match(yaml, /base_url:\s*http:\/\/127\.0\.0\.1:8317\/v1/);

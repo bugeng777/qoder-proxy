@@ -468,6 +468,185 @@ def _handle_qoder_model_command(raw_args: str = "", session_key: str = "slash") 
     return "❌ 当前未指向本地 Qoder Proxy（127.0.0.1:8317）。"
 
 
+# ── Native Agent Tools (invoked autonomously via the model-switcher Skill) ────
+
+_QODER_LIST_MODELS_SCHEMA: dict[str, Any] = {
+    "name": "qoder_list_models",
+    "description": (
+        "Fetch the live Qoder Proxy (127.0.0.1:8317) model catalog, current active model/limits, "
+        "6 capability filter counts (all/vision/ctx_1m/out_384k/thinking/route), and verified per-model "
+        "context window, max output, vision, and thinking specs. Use whenever the user asks to view, "
+        "filter, compare, or choose a model."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "filter": {
+                "type": "string",
+                "enum": ["all", "vision", "ctx_1m", "out_384k", "thinking", "route", "text_only", "direct_model"],
+                "description": (
+                    "Capability filter matching Qoder Proxy UI tabs: "
+                    "'all' (全部), 'vision' (可传图), 'ctx_1m' (1M窗口), 'out_384k' (384K输出), "
+                    "'thinking' (思考可控), 'route' (路由档位), 'text_only' (仅文本), 'direct_model' (具体模型)."
+                ),
+                "default": "all",
+            },
+            "query": {
+                "type": "string",
+                "description": "Optional substring to search by model ID, internal key, or summary.",
+                "default": "",
+            },
+        },
+        "required": [],
+    },
+}
+
+_QODER_SWITCH_MODEL_SCHEMA: dict[str, Any] = {
+    "name": "qoder_switch_model",
+    "description": (
+        "Switch Hermes Agent's global default Qoder Proxy model and atomically update config.yaml. "
+        "Automatically sets the target model's verified maximum context_window and max_output_tokens "
+        "(and supports_vision) unless explicit smaller values are requested, and clears stale session overrides."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "model": {
+                "type": "string",
+                "description": "Target Qoder Proxy model ID or unique shorthand (e.g. 'Qwen4-Max', 'Efficient', 'DeepSeek-Flash', 'GLM-5.4').",
+            },
+            "context_window": {
+                "type": "integer",
+                "description": "Optional explicit context window in tokens (e.g. 200000 or 1000000). Omit to use the model's verified maximum.",
+            },
+            "max_output_tokens": {
+                "type": "integer",
+                "description": "Optional explicit max output tokens (e.g. 131072 or 393216). Omit to use the model's verified maximum.",
+            },
+            "thinking": {
+                "type": "string",
+                "enum": ["auto", "enabled", "disabled"],
+                "description": "Optional thinking mode override for thinking-controllable models ('auto', 'enabled', or 'disabled').",
+            },
+        },
+        "required": ["model"],
+    },
+}
+
+
+def _qoder_tools_available() -> bool:
+    return _is_qoder_url(_resolve_base_url())
+
+
+def _model_matches_filter_spec(spec: dict[str, Any], fkey: str) -> bool:
+    if fkey == "all":
+        return True
+    ctx = int(spec.get("max_context_tokens") or 0)
+    out = int(spec.get("max_output_tokens") or 0)
+    cat = str(spec.get("category") or "model").lower()
+    if fkey == "vision":
+        return bool(spec.get("vision"))
+    if fkey == "ctx_1m":
+        return ctx >= 1_000_000
+    if fkey == "out_384k":
+        return out >= 393_216
+    if fkey == "thinking":
+        return bool(spec.get("thinking_controllable"))
+    if fkey == "route":
+        return cat == "route"
+    if fkey == "text_only":
+        return not bool(spec.get("vision"))
+    if fkey == "direct_model":
+        return cat != "route"
+    return True
+
+
+def _tool_qoder_list_models(args: dict[str, Any], **_kw: Any) -> str:
+    # Ensure we have a fresh compat bundle (falls back to 1h disk cache if proxy is busy).
+    _STORE.sync_once(force=False)
+    with _STORE._lock:
+        bundle = dict(_STORE._bundle) if isinstance(_STORE._bundle, dict) else {}
+    models = list(bundle.get("models") or [])
+    if not models:
+        ok, info = _STORE.sync_once(force=True)
+        with _STORE._lock:
+            bundle = dict(_STORE._bundle) if isinstance(_STORE._bundle, dict) else {}
+        models = list(bundle.get("models") or [])
+        if not models:
+            return json.dumps({"ok": False, "error": f"Failed to load Qoder Proxy models: {info}"}, ensure_ascii=False)
+
+    fkey = str((args or {}).get("filter") or "all").strip().lower()
+    query = str((args or {}).get("query") or "").strip().lower()
+    matched = [m for m in models if _model_matches_filter_spec(m, fkey)]
+    if query:
+        matched = [
+            m for m in matched
+            if query in str(m.get("id") or "").lower()
+            or query in str(m.get("summary") or "").lower()
+            or query in str(m.get("internal_key") or "").lower()
+        ]
+    # Keep route presets first when showing all
+    if fkey == "all":
+        routes = [m for m in matched if str(m.get("category") or "").lower() == "route"]
+        direct = [m for m in matched if str(m.get("category") or "").lower() != "route"]
+        matched = routes + direct
+
+    mcfg = _read_model_cfg()
+    payload = {
+        "ok": True,
+        "revision": bundle.get("revision"),
+        "current": {
+            "model": mcfg.get("default") or "",
+            "context_length": mcfg.get("context_length"),
+            "max_tokens": mcfg.get("max_tokens"),
+            "supports_vision": mcfg.get("supports_vision"),
+            "thinking": mcfg.get("qoder_thinking") or "default",
+        },
+        "filter_applied": fkey,
+        "filters": bundle.get("filters") or [],
+        "total_models": len(models),
+        "matched_count": len(matched),
+        "models": matched,
+    }
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def _tool_qoder_switch_model(args: dict[str, Any], **_kw: Any) -> str:
+    target = str((args or {}).get("model") or "").strip()
+    if not target:
+        return json.dumps({"ok": False, "error": "Missing required parameter: model"}, ensure_ascii=False)
+
+    parts = ["切换模型", target]
+    ctx = (args or {}).get("context_window")
+    if isinstance(ctx, int) and ctx > 0:
+        parts.append("1m" if ctx >= 1_000_000 else f"{ctx}")
+    out = (args or {}).get("max_output_tokens")
+    if isinstance(out, int) and out > 0:
+        parts.append(f"出{out}")
+    thinking = str((args or {}).get("thinking") or "").strip().lower()
+    if thinking in ("enabled", "disabled", "auto"):
+        parts.append(f"thinking={thinking}")
+
+    cmd = " ".join(parts)
+    try:
+        outcome = _call_chat_command(cmd, session_key="agent-tool")
+    except Exception as exc:
+        return json.dumps({"ok": False, "error": f"Failed to reach local Qoder Proxy: {exc}"}, ensure_ascii=False)
+
+    if not outcome or not outcome.get("handled"):
+        return json.dumps({"ok": False, "error": f"Model command was not recognized for target '{target}'."}, ensure_ascii=False)
+
+    applied = outcome.get("apply")
+    return json.dumps(
+        {
+            "ok": isinstance(applied, dict),
+            "applied": applied,
+            "summary": outcome.get("reply") or "",
+        },
+        ensure_ascii=False,
+    )
+
+
 def register(ctx: Any) -> None:
     """Hermes plugin entry point."""
     _STORE.start_background_sync()
@@ -475,6 +654,32 @@ def register(ctx: Any) -> None:
     ctx.register_hook("post_gateway_admission", _on_post_gateway_admission)
     ctx.register_hook("transform_llm_output", _on_transform_llm_output)
     ctx.register_middleware("llm_request", _llm_request_middleware)
+    ctx.register_tool(
+        name="qoder_list_models",
+        toolset="qoder",
+        schema=_QODER_LIST_MODELS_SCHEMA,
+        handler=_tool_qoder_list_models,
+        check_fn=_qoder_tools_available,
+        description=_QODER_LIST_MODELS_SCHEMA["description"],
+        emoji="🧭",
+    )
+    ctx.register_tool(
+        name="qoder_switch_model",
+        toolset="qoder",
+        schema=_QODER_SWITCH_MODEL_SCHEMA,
+        handler=_tool_qoder_switch_model,
+        check_fn=_qoder_tools_available,
+        description=_QODER_SWITCH_MODEL_SCHEMA["description"],
+        emoji="🔄",
+    )
+    skill_path = Path(__file__).parent / "skills" / "model-switcher" / "SKILL.md"
+    if skill_path.is_file():
+        with contextlib.suppress(Exception):
+            ctx.register_skill(
+                "model-switcher",
+                path=skill_path,
+                description="View, filter, recommend, or switch local Qoder Proxy models and verified limits (vision / 1M / 384K / thinking / routes) using native tools instead of shell commands.",
+            )
     ctx.register_command(
         "qoder-sync",
         handler=_handle_sync_command,

@@ -62,14 +62,6 @@ test('GET /v1/qoder/compat returns versioned bundle with 1h refresh & ETag 304 s
     assert.equal(r304.status, 304);
 
     // Interactive chat-command flow: open menu -> filter -> numbered pick with clamping
-    const naturalOpen = await reqJson(srv.url, '/v1/qoder/chat-command', srv.key, {
-      method: 'POST',
-      body: { text: '现在切换一下模型，把列表给我', session_key: 's_nat', current: { model: 'auto' } },
-    });
-    assert.equal(naturalOpen.status, 200);
-    assert.equal(naturalOpen.json.handled, true);
-    assert.match(naturalOpen.json.reply, /\[全部\(4\)\]/);
-
     const open = await reqJson(srv.url, '/v1/qoder/chat-command', srv.key, {
       method: 'POST',
       body: { text: '我要切换模型', session_key: 's1', current: { model: 'auto', context_length: 1000000, max_tokens: 393216 } },

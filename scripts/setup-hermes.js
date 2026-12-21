@@ -329,9 +329,15 @@ function syncApiKeyEnv(hermesHome, { writeEnv = true } = {}) {
 function installPluginFiles(hermesHome) {
   const targetDir = path.join(hermesHome, 'plugins', 'qoder-proxy');
   fs.mkdirSync(targetDir, { recursive: true });
-  for (const name of ['plugin.yaml', '__init__.py']) {
-    const src = path.join(PLUGIN_SRC, name);
-    const dst = path.join(targetDir, name);
+  const files = [
+    'plugin.yaml',
+    '__init__.py',
+    path.join('skills', 'model-switcher', 'SKILL.md'),
+  ];
+  for (const rel of files) {
+    const src = path.join(PLUGIN_SRC, rel);
+    if (!fs.existsSync(src)) continue;
+    const dst = path.join(targetDir, rel);
     atomicWrite(dst, fs.readFileSync(src, 'utf8'));
   }
   return targetDir;

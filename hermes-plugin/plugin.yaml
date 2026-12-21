@@ -1,16 +1,18 @@
 name: qoder-proxy
 label: Qoder Proxy Compat & Model Switcher
-version: 1.0.0
+version: 1.1.0
 description: >
-  Zero-invasion Hermes Agent plugin for local Qoder Proxy (8317). Periodically
-  syncs model capabilities, filter rules, and output sanitizers every 1 hour
-  from GET /v1/qoder/compat, injects per-model context_window/max_tokens/thinking
-  via llm_request middleware, and powers interactive Chinese model switching via
-  POST /v1/qoder/chat-command without modifying Hermes core source files.
+  Zero-invasion Hermes Agent plugin for local Qoder Proxy (8317). Ships an
+  intent-driven model-switcher Skill and native tools (qoder_list_models,
+  qoder_switch_model), syncs model capabilities and output sanitizers every
+  1 hour from GET /v1/qoder/compat, and injects verified context_window,
+  max_tokens, and thinking parameters via llm_request middleware.
 author: bugeng777
 homepage: https://github.com/bugeng777/qoder-proxy
 requires_hermes: ">=0.22.3"
-provides_tools: []
+provides_tools:
+  - qoder_list_models
+  - qoder_switch_model
 provides_hooks:
   - post_gateway_admission
   - transform_llm_output
