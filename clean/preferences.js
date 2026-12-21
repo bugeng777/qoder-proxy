@@ -118,7 +118,7 @@ function preferences(file) {
 }
 
 // Only the menu bar child has this pipe. No settings or stats HTTP endpoint.
-function connectMenu(child,prefs) {
+function connectMenu(child,prefs,prober=null) {
   child.stdin.on('error',()=>{});
   const lines = createInterface({input:child.stdout});
   lines.on('line',line=>{
@@ -128,6 +128,9 @@ function connectMenu(child,prefs) {
     try {
       const message = JSON.parse(line);
       if (message.save) { prefs.save(message.save); saved=true; }
+      if (message.probeModels && prober) {
+        prober.check({ force: message.force === true, ignoreSchedule: true, background: true }).catch(() => {});
+      }
       if (message.setupHermes) {
         const { setupHermes } = require('../scripts/setup-hermes');
         const info = setupHermes();
@@ -160,7 +163,8 @@ function connectMenu(child,prefs) {
         probedAt: m.probedAt ?? null,
       };
     });
-    if (child.stdin.writable) child.stdin.write(JSON.stringify({models,config:prefs.config,stats:prefs.stats,error,saved,hermesResult})+'\n');
+    const probe = prober ? prober.getStatus() : null;
+    if (child.stdin.writable) child.stdin.write(JSON.stringify({models,config:prefs.config,stats:prefs.stats,probe,error,saved,hermesResult})+'\n');
   });
 }
 module.exports = {preferences,resolveOptions,resolveRequest,connectMenu};

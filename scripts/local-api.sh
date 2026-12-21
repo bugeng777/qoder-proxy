@@ -28,5 +28,6 @@ case "${1:-start}" in
   status) curl -fsS http://127.0.0.1:8317/health ;;
   copy-key) tr -d '\n' < "$state/api-key" | pbcopy ;;
   setup-hermes) shift; exec "$(command -v node)" "$root/scripts/setup-hermes.js" "$@" ;;
-  *) echo 'start | stop | status | copy-key | setup-hermes'; exit 1 ;;
+  probe-models) shift; exec "$(command -v node)" "$root/scripts/probe-models.js" "$@" ;;
+  *) echo 'start | stop | status | copy-key | setup-hermes | probe-models'; exit 1 ;;
 esac

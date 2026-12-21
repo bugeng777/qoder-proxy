@@ -20,6 +20,7 @@ const {preferences, resolveRequest, connectMenu} = require('./preferences');
 const { validators, compileSchema } = require('./validate-tools');
 const { loadCapabilities } = require('./capabilities');
 const { buildCompatBundle, createChatCommandController } = require('./compat-bundle');
+const { createAutoProber } = require('./auto-probe');
 
 function invalid(message) {
   throw new AppError(400, 'invalid_request', message, 'invalid_request_error');
@@ -129,7 +130,7 @@ function chatWriter(res, model) {
   };
 }
 
-function localApp(key, runner = cli, prefs = preferences()) {
+function localApp(key, runner = cli, prefs = preferences(), prober = null) {
   if (!key) throw new Error('API key required');
   const app = express();
   app.disable('x-powered-by');
@@ -158,11 +159,22 @@ function localApp(key, runner = cli, prefs = preferences()) {
     res.set('X-Qoder-Model-Revision',info.model_revision).set('Cache-Control','no-store').json(info);
   });
   app.get('/v1/qoder/compat', (req, res) => {
-    const bundle = buildCompatBundle(MODELS, describe);
+    const bundle = buildCompatBundle(MODELS, describe, prober ? prober.getStatus() : null);
     const etag = `"${bundle.revision}"`;
     res.set('ETag', etag).set('Cache-Control', 'no-cache');
     if (req.get('if-none-match') === etag) return res.status(304).end();
     return res.json(bundle);
+  });
+  app.get('/v1/qoder/probe', (_, res) => {
+    if (!prober) return res.status(503).json({ error: { type: 'service_unavailable', code: 'prober_unavailable', message: 'Auto-prober is not enabled.' } });
+    return res.set('Cache-Control', 'no-store').json(prober.getStatus());
+  });
+  app.post('/v1/qoder/probe', express.json({ limit: '16kb' }), async (req, res) => {
+    if (!prober) return res.status(503).json({ error: { type: 'service_unavailable', code: 'prober_unavailable', message: 'Auto-prober is not enabled.' } });
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const outcome = await prober.check({ force: body.force === true, ignoreSchedule: true, background: true });
+    const code = outcome.started ? 202 : 200;
+    return res.status(code).set('Cache-Control', 'no-store').json(outcome);
   });
   app.post('/v1/qoder/chat-command', express.json({ limit: '64kb' }), (req, res) => {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
@@ -449,15 +461,24 @@ if (require.main === module) {
   if (!warmed) MODELS.splice(0,MODELS.length,{id:'auto',cliModel:'auto'});
   const update = () => refresh(cacheFile).catch(()=>console.warn('Model refresh failed'));
   const prefs = preferences(path.join(stateDir,'preferences.json'));
+  const prober = createAutoProber({
+    stateDir,
+    cliCommand: process.env.CLI_COMMAND,
+    onCapabilitiesUpdated: () => update(),
+  });
   const startServer = () => {
-    const server = localApp(key, cli, prefs).listen(8317,'127.0.0.1', () => {
+    const server = localApp(key, cli, prefs, prober).listen(8317,'127.0.0.1', () => {
       console.log('Listening on loopback 8317');
+      prober.startScheduler();
       if (process.platform !== 'darwin') return;
       const helper = path.join(stateDir, 'QorderStatus.app/Contents/MacOS/QorderStatus');
       const icon = spawn(helper, [], {stdio: ['pipe', 'pipe', 'inherit']});
-      connectMenu(icon, prefs);
+      connectMenu(icon, prefs, prober);
       icon.on('error', err => console.warn('Menu bar helper unavailable:', err.code));
-      server.once('close', () => icon.stdin?.end());
+      server.once('close', () => {
+        prober.stopScheduler();
+        icon.stdin?.end();
+      });
     });
     setInterval(update, 3600000).unref();
   };

@@ -82,10 +82,29 @@ struct HermesSetupResult: Decodable {
     var ok: Bool
     var message: String
 }
+struct ProbeProgress: Decodable {
+    var mode: String?
+    var completed: Int
+    var total: Int
+    var current: String?
+}
+struct ProbeStatus: Decodable {
+    var check_interval_seconds: Int?
+    var last_cli_version: String?
+    var probed_cli_version: String?
+    var probed_at: String?
+    var last_checked_at: String?
+    var next_check_at: String?
+    var status: String?
+    var probing: Bool?
+    var progress: ProbeProgress?
+    var last_error: String?
+}
 struct Snapshot: Decodable {
     var models: [Available]
     var config: Configuration
     var stats: Metrics
+    var probe: ProbeStatus?
     var saved: Bool
     var error: String?
     var hermesResult: HermesSetupResult?
@@ -131,6 +150,10 @@ final class PanelStore: ObservableObject {
 
     func refresh() { print("{}"); fflush(stdout) }
     func setupHermes() { print("{\"setupHermes\":true}"); fflush(stdout) }
+    func probeModels(force: Bool = false) {
+        print("{\"probeModels\":true,\"force\":\(force ? "true" : "false")}")
+        fflush(stdout)
+    }
     func save() {
         guard let data = try? JSONEncoder().encode(["save":draft]) else { return }
         saving = true
@@ -353,9 +376,26 @@ struct ModelList: View {
                 }.padding(.horizontal,20).padding(.vertical,4)
             }.background(Color(nsColor:.controlBackgroundColor))
             Divider()
-            Text(probedAt.map { "列表来自 Qoder CLI，每小时刷新 · 能力标签来自本机实测（\($0)）" }
-                 ?? "列表来自 Qoder CLI，每小时刷新。可传图标记表示代理已验证图片输入。")
-                .font(.caption).foregroundStyle(.secondary).padding(.vertical,10)
+            HStack(spacing: 10) {
+                if info.probe?.probing == true, let prog = info.probe?.progress {
+                    ProgressView().controlSize(.small)
+                    Text("正在探测模型能力 \(prog.completed)/\(prog.total)" + (prog.current.map { "（\($0)）" } ?? ""))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                } else {
+                    let cliVer = info.probe?.probed_cli_version ?? info.probe?.last_cli_version
+                    let verPart = cliVer.map { "CLI \($0) · " } ?? ""
+                    Text(probedAt.map { "\(verPart)每日检测版本变化自动重测 · 最近实测 \($0)" }
+                         ?? "\(verPart)每日检测版本变化自动重测")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                Button(info.probe?.probing == true ? "探测中…" : "立即重测") {
+                    store.probeModels(force: true)
+                }
+                .controlSize(.small)
+                .disabled(info.probe?.probing == true)
+                .help("立即重新探测全部模型的真实能力（看图 / 窗口 / 输出 / 思考）")
+            }.padding(.horizontal, 20).padding(.vertical, 8)
         }
     }
 }

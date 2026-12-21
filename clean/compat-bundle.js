@@ -351,7 +351,7 @@ function buildSwitchReply(matched, settings) {
   ].join('\n');
 }
 
-function buildCompatBundle(models, describe) {
+function buildCompatBundle(models, describe, probeStatus = null) {
   const described = models.map(describe);
   const filters = FILTER_TABS.map(t => ({
     key: t.key,
@@ -390,7 +390,18 @@ function buildCompatBundle(models, describe) {
     },
   };
   const revision = createHash('sha256').update(JSON.stringify(stableCore)).digest('hex').slice(0, 16);
-  return { ...stableCore, revision, generated_at: new Date().toISOString() };
+  const probe = probeStatus
+    ? {
+        check_interval_seconds: probeStatus.check_interval_seconds,
+        probed_cli_version: probeStatus.probed_cli_version ?? null,
+        probed_at: probeStatus.probed_at ?? null,
+        last_checked_at: probeStatus.last_checked_at ?? null,
+        next_check_at: probeStatus.next_check_at ?? null,
+        status: probeStatus.status || 'idle',
+        probing: Boolean(probeStatus.probing),
+      }
+    : null;
+  return { ...stableCore, revision, generated_at: new Date().toISOString(), ...(probe ? { probe } : {}) };
 }
 
 function createChatCommandController() {
