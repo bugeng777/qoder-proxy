@@ -19,6 +19,7 @@ const { responsesInput, responsesWriter } = require('./responses');
 const {preferences, resolveRequest, connectMenu} = require('./preferences');
 const { validators, compileSchema } = require('./validate-tools');
 const { loadCapabilities } = require('./capabilities');
+const { buildCompatBundle, createChatCommandController } = require('./compat-bundle');
 
 function invalid(message) {
   throw new AppError(400, 'invalid_request', message, 'invalid_request_error');
@@ -146,6 +147,7 @@ function localApp(key, runner = cli, prefs = preferences()) {
   app.use(bearer(key));
   require('./messages').installMessages(app);
   const describe = model => modelInfo(model, prefs.config);
+  const chatCommands = createChatCommandController();
   app.get('/v1/models', (_,res) => res.set('Cache-Control','no-store').json({
     object:'list', data:MODELS.map(describe)
   }));
@@ -154,6 +156,18 @@ function localApp(key, runner = cli, prefs = preferences()) {
     if (!model) return next(new AppError(404,'model_not_found','Unknown model.','invalid_request_error'));
     const info = describe(model);
     res.set('X-Qoder-Model-Revision',info.model_revision).set('Cache-Control','no-store').json(info);
+  });
+  app.get('/v1/qoder/compat', (req, res) => {
+    const bundle = buildCompatBundle(MODELS, describe);
+    const etag = `"${bundle.revision}"`;
+    res.set('ETag', etag).set('Cache-Control', 'no-cache');
+    if (req.get('if-none-match') === etag) return res.status(304).end();
+    return res.json(bundle);
+  });
+  app.post('/v1/qoder/chat-command', express.json({ limit: '64kb' }), (req, res) => {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const outcome = chatCommands.handle(body, MODELS.map(describe));
+    return res.set('Cache-Control', 'no-store').json(outcome);
   });
   app.post(['/v1/chat/completions','/v1/responses'], prefs.track, queue(prefs, 8), express.json({limit:'20mb'}), async (req,res,next) => {
     const controller = new AbortController();

@@ -316,3 +316,51 @@ test('Hermes/Qwen <tool_call> blocks parse into OpenAI tool calls', () => {
   });
   assert.equal(parseToolCallOutput('<tool_call>{broken}</tool_call>').type, 'invalid');
 });
+
+test('colon-terminated Chinese lead-in prose parses real DSML/tool_call while examples stay text', () => {
+  const withColon = '我先查一下当前目录：\n' + dsml;
+  const parsed = parseToolCallOutput(withColon);
+  assert.equal(parsed.type, 'tool_calls');
+  assert.equal(parsed.prefixText, '我先查一下当前目录：');
+  assert.equal(parsed.toolCalls[0].name, 'lookup');
+
+  assert.equal(parseToolCallOutput('示例：\n' + dsml).type, 'text');
+  assert.equal(parseToolCallOutput('Example:\n' + dsml).type, 'text');
+});
+
+test('Qwen XML, GLM arg_key, MiniMax, Anthropic function_calls, and spaced DSML parse cleanly', () => {
+  const qwenXml = '好的：\n<tool_call>\n<function=terminal>\n<parameter=command>ls -la</parameter>\n<parameter=timeout>30</parameter>\n</function>\n</tool_call>';
+  assert.deepEqual(parseToolCallOutput(qwenXml), {
+    type: 'tool_calls',
+    prefixText: '好的：',
+    toolCalls: [{ name: 'terminal', arguments: { command: 'ls -la', timeout: 30 } }],
+  });
+
+  const glmXml = '<tool_call>web_search\n<arg_key>query</arg_key><arg_value>hermes</arg_value><arg_key>limit</arg_key><arg_value>5</arg_value></tool_call>';
+  assert.deepEqual(parseToolCallOutput(glmXml), {
+    type: 'tool_calls',
+    prefixText: '',
+    toolCalls: [{ name: 'web_search', arguments: { query: 'hermes', limit: 5 } }],
+  });
+
+  const minimaxXml = '<minimax:tool_call>\n<invoke name="read_file">\n<parameter name="path">/tmp/a.txt</parameter>\n</invoke>\n</minimax:tool_call>';
+  assert.deepEqual(parseToolCallOutput(minimaxXml), {
+    type: 'tool_calls',
+    prefixText: '',
+    toolCalls: [{ name: 'read_file', arguments: { path: '/tmp/a.txt' } }],
+  });
+
+  const antmlXml = '<antml:function_calls><antml:invoke name="ping"><antml:parameter name="x" string="false">42</antml:parameter></antml:invoke></antml:function_calls>';
+  assert.deepEqual(parseToolCallOutput(antmlXml), {
+    type: 'tool_calls',
+    prefixText: '',
+    toolCalls: [{ name: 'ping', arguments: { x: 42 } }],
+  });
+
+  const spacedDsml = '< | | DSML | | calls>\n< | | DSML | | invoke name="terminal">\n< | | DSML | | parameter name="command" string="true">pwd</ | | DSML | | parameter>\n</ | | DSML | | invoke>\n</ | | DSML | | calls>';
+  assert.deepEqual(parseToolCallOutput(spacedDsml), {
+    type: 'tool_calls',
+    prefixText: '',
+    toolCalls: [{ name: 'terminal', arguments: { command: 'pwd' } }],
+  });
+});

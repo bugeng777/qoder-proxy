@@ -42,6 +42,27 @@ function buildToolSystemPrompt(tools) {
 const isRecord = x => x !== null && typeof x === 'object' && !Array.isArray(x);
 const validName = x => typeof x === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(x);
 
+const DSML_MARKER = /(?:｜\s*｜\s*DSML\s*｜\s*｜|｜\s*DSML\s*｜|\|\s*\|\s*DSML\s*\|\s*\||\|\s*DSML\s*\|)/;
+function normDsmlMarker(m) {
+  return m.replace(/\s+/g, '');
+}
+
+function coerceXmlScalar(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) return raw;
+  if (trimmed === 'true') return true;
+  if (trimmed === 'false') return false;
+  if (trimmed === 'null') return null;
+  if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(trimmed)) {
+    const n = Number(trimmed);
+    if (Number.isFinite(n)) return n;
+  }
+  if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+    try { return JSON.parse(trimmed); } catch { /* keep string */ }
+  }
+  return raw;
+}
+
 // Consume a complete DSML envelope in order. Do not recover individual invokes
 // from a malformed batch. Raw strings may contain arbitrary shell/XML syntax.
 function parseDsml(body) {
@@ -52,35 +73,86 @@ function parseDsml(body) {
     if (match) pos = pattern.lastIndex;
     return match;
   }
-  const head = take(/<(｜｜DSML｜｜|｜DSML｜|\|\|DSML\|\||\|DSML\|)\s*(calls|function_calls)>/y);
+  const head = take(new RegExp(`<\\s*(${DSML_MARKER.source})\\s*(calls|function_calls)\\s*>`, 'y'));
   if (!head) return null;
-  const marker = head[1];
+  const marker = normDsmlMarker(head[1]);
   const calls = [];
   while (pos < body.length) {
-    const close = take(/\s*<\/(｜｜DSML｜｜|｜DSML｜|\|\|DSML\|\||\|DSML\|)\s*(calls|function_calls)>/y);
-    if (close) return close[1] === marker && close[2] === head[2] && pos === body.length ? calls : null;
-    const invoke = take(/\s*<(｜｜DSML｜｜|｜DSML｜|\|\|DSML\|\||\|DSML\|)\s*invoke\s+name="([^"]+)">/y);
-    if (!invoke || invoke[1] !== marker || !validName(invoke[2])) return null;
+    const close = take(new RegExp(`\\s*<\\/\\s*(${DSML_MARKER.source})\\s*(calls|function_calls)\\s*>`, 'y'));
+    if (close) return normDsmlMarker(close[1]) === marker && close[2] === head[2] && pos === body.length ? calls : null;
+    const invoke = take(new RegExp(`\\s*<\\s*(${DSML_MARKER.source})\\s*invoke\\s+name="([^"]+)"\\s*>`, 'y'));
+    if (!invoke || normDsmlMarker(invoke[1]) !== marker || !validName(invoke[2])) return null;
     const args = {};
     while (pos < body.length) {
-      const end = take(/\s*<\/(｜｜DSML｜｜|｜DSML｜|\|\|DSML\|\||\|DSML\|)\s*invoke>/y);
+      const end = take(new RegExp(`\\s*<\\/\\s*(${DSML_MARKER.source})\\s*invoke\\s*>`, 'y'));
       if (end) {
-        if (end[1] !== marker) return null;
+        if (normDsmlMarker(end[1]) !== marker) return null;
         break;
       }
-      const param = take(/\s*<(｜｜DSML｜｜|｜DSML｜|\|\|DSML\|\||\|DSML\|)\s*parameter\s+(?:name="([^"]+)"(?:\s+string="(true|false)")?|string="(true|false)"\s+name="([^"]+)")>/y);
-      if (!param || param[1] !== marker) return null;
+      const param = take(new RegExp(
+        `\\s*<\\s*(${DSML_MARKER.source})\\s*parameter\\s+(?:name="([^"]+)"(?:\\s+string="(true|false)")?|string="(true|false)"\\s+name="([^"]+)")\\s*>`,
+        'y'
+      ));
+      if (!param || normDsmlMarker(param[1]) !== marker) return null;
       const paramName = param[2] ?? param[5];
       const isString = (param[3] ?? param[4] ?? 'true') === 'true';
       if (!paramName || Object.hasOwn(args, paramName)) return null;
-      const value = take(/([\s\S]*?)<\/(｜｜DSML｜｜|｜DSML｜|\|\|DSML\|\||\|DSML\|)\s*parameter>/y);
-      if (!value || value[2] !== marker || /<\/?[｜|]{1,2}DSML/.test(value[1])) return null;
+      const value = take(new RegExp(`([\\s\\S]*?)<\\/\\s*(${DSML_MARKER.source})\\s*parameter\\s*>`, 'y'));
+      if (!value || normDsmlMarker(value[2]) !== marker || /<\/?\s*[｜|]\s*[｜|]?\s*DSML/.test(value[1])) return null;
       const parsed = isString ? value[1] : JSON.parse(value[1]);
       Object.defineProperty(args, paramName, { value: parsed, enumerable: true });
     }
     calls.push({ name: invoke[2], arguments: args });
   }
   return null;
+}
+
+// Qwen3/Qwen4 XML style inside <tool_call>:
+// <function=NAME><parameter=KEY>VAL</parameter></function>
+function parseQwenXmlInner(inner) {
+  const fnMatch = /^<function=([a-zA-Z0-9_.:-]{1,128})>([\s\S]*?)<\/function>$/.exec(inner.trim());
+  if (!fnMatch) return null;
+  const name = fnMatch[1];
+  if (!validName(name)) return null;
+  const body = fnMatch[2];
+  const args = {};
+  let pos = 0;
+  const paramRe = /\s*<parameter=([^>\s]+)>([\s\S]*?)<\/parameter>/y;
+  while (pos < body.length) {
+    if (/^\s*$/.test(body.slice(pos))) break;
+    paramRe.lastIndex = pos;
+    const pm = paramRe.exec(body);
+    if (!pm) return null;
+    pos = paramRe.lastIndex;
+    const key = pm[1].trim();
+    if (!key || Object.hasOwn(args, key)) return null;
+    const rawVal = pm[2].replace(/^\r?\n/, '').replace(/\r?\n$/, '');
+    Object.defineProperty(args, key, { value: coerceXmlScalar(rawVal), enumerable: true });
+  }
+  return { name, arguments: args };
+}
+
+// GLM-4/5 native style inside <tool_call>:
+// NAME\n<arg_key>k</arg_key><arg_value>v</arg_value>
+function parseGlmXmlInner(inner) {
+  const m = /^([a-zA-Z0-9_.:-]{1,128})(?:\s*([\s\S]*))?$/.exec(inner.trim());
+  if (!m || !validName(m[1])) return null;
+  const rest = (m[2] || '').trim();
+  if (!rest.includes('<arg_key>')) return null;
+  const args = {};
+  let pos = 0;
+  const pairRe = /\s*<arg_key>([\s\S]*?)<\/arg_key>\s*<arg_value>([\s\S]*?)<\/arg_value>/y;
+  while (pos < rest.length) {
+    if (/^\s*$/.test(rest.slice(pos))) break;
+    pairRe.lastIndex = pos;
+    const pm = pairRe.exec(rest);
+    if (!pm) return null;
+    pos = pairRe.lastIndex;
+    const key = pm[1].trim();
+    if (!key || Object.hasOwn(args, key)) return null;
+    Object.defineProperty(args, key, { value: coerceXmlScalar(pm[2]), enumerable: true });
+  }
+  return { name: m[1], arguments: args };
 }
 
 function parseHermesToolCalls(body) {
@@ -92,7 +164,20 @@ function parseHermesToolCalls(body) {
     const match = re.exec(body);
     if (!match) return null;
     pos = re.lastIndex;
-    const raw = JSON.parse(match[1]);
+    const inner = match[1].trim();
+    if (inner.startsWith('<function=')) {
+      const parsed = parseQwenXmlInner(inner);
+      if (!parsed) return null;
+      calls.push(parsed);
+      continue;
+    }
+    if (inner.includes('<arg_key>') && !inner.startsWith('{')) {
+      const parsed = parseGlmXmlInner(inner);
+      if (!parsed) return null;
+      calls.push(parsed);
+      continue;
+    }
+    const raw = JSON.parse(inner);
     if (Array.isArray(raw?.tool_calls)) {
       for (const item of raw.tool_calls) {
         const parsed = parseJsonCall(item);
@@ -106,6 +191,52 @@ function parseHermesToolCalls(body) {
     }
   }
   return calls.length && pos === body.length ? calls : null;
+}
+
+// MiniMax / Anthropic XML tool envelopes:
+// <minimax:tool_call><invoke name="..."><parameter name="...">...</parameter></invoke></minimax:tool_call>
+// <function_calls><invoke name="..."><parameter name="...">...</parameter></invoke></function_calls>
+// <antml:function_calls><antml:invoke name="..."><antml:parameter name="...">...</antml:parameter></antml:invoke></antml:function_calls>
+function parseXmlInvokeEnvelope(body) {
+  let pos = 0;
+  function take(pattern) {
+    pattern.lastIndex = pos;
+    const match = pattern.exec(body);
+    if (match) pos = pattern.lastIndex;
+    return match;
+  }
+  const head = take(/<(minimax:tool_call|antml:function_calls|function_calls)>/y);
+  if (!head) return null;
+  const tag = head[1];
+  const nsPrefix = tag.startsWith('antml:') ? '(?:antml:)?' : '';
+  const calls = [];
+  while (pos < body.length) {
+    const close = take(new RegExp(`\\s*<\\/${tag.replace(':', '\\:')}>`, 'y'));
+    if (close) return pos === body.length ? calls : null;
+    const invoke = take(new RegExp(`\\s*<${nsPrefix}invoke\\s+name="([^"]+)"\\s*>`, 'y'));
+    if (!invoke || !validName(invoke[1])) return null;
+    const args = {};
+    while (pos < body.length) {
+      const end = take(new RegExp(`\\s*<\\/${nsPrefix}invoke>`, 'y'));
+      if (end) break;
+      const param = take(new RegExp(
+        `\\s*<${nsPrefix}parameter\\s+(?:name="([^"]+)"(?:\\s+string="(true|false)")?|string="(true|false)"\\s+name="([^"]+)")\\s*>`,
+        'y'
+      ));
+      if (!param) return null;
+      const paramName = param[1] ?? param[4];
+      const stringAttr = param[2] ?? param[3];
+      if (!paramName || Object.hasOwn(args, paramName)) return null;
+      const val = take(new RegExp(`([\\s\\S]*?)<\\/${nsPrefix}parameter>`, 'y'));
+      if (!val) return null;
+      const parsed = stringAttr === 'false'
+        ? JSON.parse(val[1])
+        : (stringAttr === 'true' ? val[1] : coerceXmlScalar(val[1]));
+      Object.defineProperty(args, paramName, { value: parsed, enumerable: true });
+    }
+    calls.push({ name: invoke[1], arguments: args });
+  }
+  return null;
 }
 
 function parseJsonCall(call) {
@@ -136,21 +267,31 @@ function parseToolCallOutput(text) {
   if (fencedToolIdx !== -1 && !/示例|例如|举例|样例|演示|参考|引用|\b(?:example|sample|demo|quote)\b/i.test(output.slice(0, fencedToolIdx))) {
     return { type: 'invalid', reason: 'fenced_tool_block' };
   }
-  const start = output.search(/^(?:```json[ \t]*\r?$|<[｜|]{1,2}DSML|<tool_call>|\{\s*"tool_calls")/im);
+  const start = output.search(/^(?:```(?:json|xml|tool_call)?[ \t]*\r?$|<[｜|\s]{1,8}DSML|<tool_call>|<(?:minimax:tool_call|antml:function_calls|function_calls)>|\{\s*"tool_calls")/im);
   if (start === -1) return plain;
   const prefixText = output.slice(0, start).trim();
-  if (/```|[{}<>]|~~~|示例|例如|举例|样例|演示|参考(?:如下|示例|格式)|格式(?:如下|示例)|不要(?:调用|执行)|不执行|\b(?:example|sample|demo|format|illustration|do not)\b(?![.\w/-])|[:：]$/i.test(prefixText)) return plain;
+  // Preserve real examples/quotations as plain text, while allowing ordinary Chinese/English
+  // lead-in prose that ends with a colon (e.g. "我先查一下：") before an actual tool call.
+  if (/```|[{}<>]|~~~|示例|例如|举例|样例|演示|参考(?:如下|示例|格式)|格式(?:如下|示例)|不要(?:调用|执行)|不执行|\b(?:example|sample|demo|format|illustration|do not)\b(?![.\w/-])/i.test(prefixText)) return plain;
   let body = output.slice(start);
   if (body.startsWith('```')) {
-    const fenced = /^`{3}json[ \t]*\r?\n([\s\S]*?)\r?\n`{3}$/i.exec(body);
+    const fenced = /^`{3}(json|xml|tool_call)?[ \t]*\r?\n([\s\S]*?)\r?\n`{3}$/i.exec(body);
     if (!fenced) return body.includes('"tool_calls"') && !body.slice(3).includes('```') ? invalid : plain;
-    body = fenced[1].trim();
-    if (!/^\{\s*"tool_calls"/.test(body)) return plain;
+    const lang = (fenced[1] || '').toLowerCase();
+    body = fenced[2].trim();
+    if (lang === 'json' && !/^\{\s*"tool_calls"/.test(body)) return plain;
+    if (lang !== 'json' && !/^(?:<[｜|\s]{1,8}DSML|<tool_call>|<(?:minimax:tool_call|antml:function_calls|function_calls)>|\{\s*"tool_calls")/i.test(body)) {
+      return plain;
+    }
+    // Keep XML/DSML blocks inside explicit ```xml code fences as plain text unless lang is tool_call or json
+    if (lang === 'xml') return plain;
   }
   try {
     let toolCalls;
     if (/^<tool_call>/i.test(body)) {
       toolCalls = parseHermesToolCalls(body);
+    } else if (/^<(?:minimax:tool_call|antml:function_calls|function_calls)>/i.test(body)) {
+      toolCalls = parseXmlInvokeEnvelope(body);
     } else if (body.startsWith('<')) {
       toolCalls = parseDsml(body);
     } else {
@@ -177,22 +318,6 @@ function generateCallId(prefix = 'call_') {
   return `${prefix}${id}`;
 }
 
-/**
- * Format tool results for inclusion in the CLI prompt.
- *
- * This handles both OpenAI format (role: 'tool' messages) and
- * Anthropic format (tool_result content blocks).
- *
- * OpenAI tool result messages:
- *   { role: 'tool', tool_call_id: 'call_xxx', content: 'result text' }
- *
- * Anthropic tool_result blocks:
- *   { type: 'tool_result', tool_use_id: 'toolu_xxx', content: '...' }
- *
- * Returns a formatted text block that clearly identifies each result
- * by its tool call/use ID so the model can understand what result
- * corresponds to which tool invocation.
- */
 function formatToolResultForPrompt(toolResults) {
   if (!toolResults || toolResults.length === 0) return '';
 
@@ -216,12 +341,6 @@ function formatToolResultForPrompt(toolResults) {
     .join('\n\n');
 }
 
-/**
- * Convert OpenAI tool definitions to a normalized format.
- *
- * OpenAI tools: [{ type: 'function', function: { name, description, parameters } }]
- * Returns: [{ name, description, parameters }]
- */
 function normalizeOpenAiTools(tools) {
   if (!tools || !Array.isArray(tools)) return [];
   return tools.map((tool) => ({
@@ -231,13 +350,6 @@ function normalizeOpenAiTools(tools) {
   }));
 }
 
-/**
- * Convert Anthropic tool definitions to a normalized format.
- *
- * Anthropic tools: [{ name, description, input_schema }]
- * Note: Anthropic uses `input_schema` where OpenAI uses `parameters`.
- * Returns: [{ name, description, parameters }]
- */
 function normalizeAnthropicTools(tools) {
   if (!tools || !Array.isArray(tools)) return [];
   return tools.map((tool) => ({
