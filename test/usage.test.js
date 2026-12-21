@@ -4,6 +4,12 @@ const qoderCli = require('../clean/qodercn-cli');
 const { createApp } = require('../clean/app');
 const { resetUsage, getUsage } = require('../clean/usage');
 
+function fetch(url, options = {}) {
+  const headers = new Headers(options.headers);
+  headers.set('Authorization', 'Bearer test');
+  return globalThis.fetch(url, {...options, headers});
+}
+
 function listen(app) {
   return new Promise((resolve) => {
     const server = app.listen(0, '127.0.0.1', () => {
@@ -15,7 +21,7 @@ function listen(app) {
 
 test('GET /usage/local returns expected shape', async () => {
   resetUsage();
-  const { server, baseUrl } = await listen(createApp());
+  const { server, baseUrl } = await listen(createApp('test'));
   try {
     const res = await fetch(`${baseUrl}/usage/local`);
     assert.equal(res.status, 200);
@@ -37,7 +43,7 @@ test('GET /usage/local returns expected shape', async () => {
 });
 
 test('POST /usage/reset-local resets all stats', async () => {
-  const { server, baseUrl } = await listen(createApp());
+  const { server, baseUrl } = await listen(createApp('test'));
   try {
     const res = await fetch(`${baseUrl}/usage/reset-local`, { method: 'POST' });
     assert.equal(res.status, 200);
@@ -62,7 +68,7 @@ test('Chat request increments usage counters', async () => {
   qoderCli.runQoderCnCli = async () => 'Hello!';
   resetUsage();
 
-  const { server, baseUrl } = await listen(createApp());
+  const { server, baseUrl } = await listen(createApp('test'));
   try {
     const res = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
@@ -91,7 +97,7 @@ test('Failed chat request increments error count', async () => {
   qoderCli.runQoderCnCli = async () => { throw new Error('CLI failed'); };
   resetUsage();
 
-  const { server, baseUrl } = await listen(createApp());
+  const { server, baseUrl } = await listen(createApp('test'));
   try {
     const res = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
@@ -117,7 +123,7 @@ test('Anthropic messages endpoint increments usage counters', async () => {
   qoderCli.runQoderCnCli = async () => 'OK';
   resetUsage();
 
-  const { server, baseUrl } = await listen(createApp());
+  const { server, baseUrl } = await listen(createApp('test'));
   try {
     const res = await fetch(`${baseUrl}/v1/messages`, {
       method: 'POST',
@@ -140,7 +146,7 @@ test('Anthropic messages endpoint increments usage counters', async () => {
 });
 
 test('Static UI is served at /ui/', async () => {
-  const { server, baseUrl } = await listen(createApp());
+  const { server, baseUrl } = await listen(createApp('test'));
   try {
     const res = await fetch(`${baseUrl}/ui/`);
     assert.equal(res.status, 200);
@@ -153,7 +159,7 @@ test('Static UI is served at /ui/', async () => {
 });
 
 test('/ui serves the web console', async () => {
-  const { server, baseUrl } = await listen(createApp());
+  const { server, baseUrl } = await listen(createApp('test'));
   try {
     const res = await fetch(`${baseUrl}/ui`);
     assert.equal(res.status, 200);
@@ -165,7 +171,7 @@ test('/ui serves the web console', async () => {
 });
 
 test('UI CSS and JS files are served', async () => {
-  const { server, baseUrl } = await listen(createApp());
+  const { server, baseUrl } = await listen(createApp('test'));
   try {
     const css = await fetch(`${baseUrl}/ui/style.css`);
     assert.equal(css.status, 200);
@@ -182,7 +188,7 @@ test('UI CSS and JS files are served', async () => {
 });
 
 test('Existing endpoints still work after adding usage routes', async () => {
-  const { server, baseUrl } = await listen(createApp());
+  const { server, baseUrl } = await listen(createApp('test'));
   try {
     // Health
     const health = await fetch(`${baseUrl}/health`);

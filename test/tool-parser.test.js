@@ -77,16 +77,16 @@ test('parseToolCallOutput falls back to text when json block has no tool_calls',
   assert.equal(result.content, output);
 });
 
-test('parseToolCallOutput falls back to text when tool_calls is not an array', () => {
+test('parseToolCallOutput rejects malformed calls when tool_calls is not an array', () => {
   const output = '```json\n{"tool_calls": "invalid"}\n```';
   const result = parseToolCallOutput(output);
-  assert.equal(result.type, 'text');
+  assert.equal(result.type, 'invalid');
 });
 
-test('parseToolCallOutput falls back to text when tool call has no name', () => {
+test('parseToolCallOutput rejects malformed calls when tool call has no name', () => {
   const output = '```json\n{"tool_calls": [{"arguments": {"path": "/x"}}]}\n```';
   const result = parseToolCallOutput(output);
-  assert.equal(result.type, 'text');
+  assert.equal(result.type, 'invalid');
 });
 
 test('parseToolCallOutput handles tool call with no arguments', () => {
@@ -185,4 +185,134 @@ test('normalizeAnthropicTools converts input_schema to parameters', () => {
   assert.equal(normalized[0].name, 'Read');
   assert.equal(normalized[0].parameters.type, 'object');
   assert.equal(normalized[0].parameters.properties.path.type, 'string');
+});
+
+const dsml = [
+  '<｜｜DSML｜｜ calls>',
+  '<｜｜DSML｜｜ invoke name="lookup">',
+  '<｜｜DSML｜｜ parameter name="query" string="true">1 > 0 <x>\n second</｜｜DSML｜｜ parameter>',
+  '<｜｜DSML｜｜ parameter name="options" string="false">{"count":3,"flags":[false,null]}</｜｜DSML｜｜ parameter>',
+  '</｜｜DSML｜｜ invoke>',
+  '<｜｜DSML｜｜ invoke name="ping">',
+  '</｜｜DSML｜｜ invoke>',
+  '</｜｜DSML｜｜ calls>',
+].join('\n');
+
+test('DSML maps typed arguments, raw strings, empty calls, and prefix prose', () => {
+  const parsed = parseToolCallOutput('我先查询。\n' + dsml);
+  assert.deepEqual(parsed, {
+    type: 'tool_calls', prefixText: '我先查询。',
+    toolCalls: [
+      {name: 'lookup', arguments: {query:'1 > 0 <x>\n second',options:{count:3,flags:[false,null]}}},
+      {name: 'ping', arguments: {}},
+    ],
+  });
+  assert.deepEqual(parseToolCallOutput(dsml.replaceAll('｜','|')), parseToolCallOutput(dsml));
+});
+
+test('DSML does not salvage a partial or duplicate batch', () => {
+  for (const bad of [
+    dsml.slice(0,-2), dsml.replace('options','query'), dsml.replace('false">','false">broken'),
+    dsml.replace('ping',''), dsml.replace('</｜｜DSML｜｜ invoke>',''), dsml + dsml,
+    dsml.replace('1 >','<｜｜DSML｜｜ invoke name="ping">'),
+  ]) assert.equal(parseToolCallOutput(bad).type, 'invalid');
+});
+
+test('preserve call examples, quotations and code samples as plain text', () => {
+  for (const sample of [
+    '示例\n'+dsml, 'Example:\n'+dsml, '> '+dsml, '\x60\x60\x60xml\n'+dsml+'\n\x60\x60\x60',
+    'JSON example\n\x60\x60\x60json\n{"tool_calls":[{"name":"ping"}]}\n\x60\x60\x60',
+    '{"data":{"tool_calls":[{"name":"ping"}]}}',
+  ]) assert.equal(parseToolCallOutput(sample).type, 'text');
+});
+
+test('OpenAI function shape decodes serialized JSON arguments', () => {
+  const call = { type:'function', function:{name:'ping',arguments:'{"a":1}'} };
+  const result = parseToolCallOutput('Checking.\n'+JSON.stringify({tool_calls:[call]}));
+  assert.deepEqual(result.toolCalls,[{name:'ping',arguments:{a:1}}]);
+  for (const bad of [null, {}, {name:'ping',arguments:null}, {name:'ping',arguments:[]}, {name:'ping',arguments:'bad'}]) {
+    assert.equal(parseToolCallOutput(JSON.stringify({tool_calls:[call,bad]})).type,'invalid');
+  }
+  assert.equal(parseToolCallOutput('{"tool_calls":[').type,'invalid');
+});
+
+test('inline backticks in prefix prose do not suppress tool parsing or retry', () => {
+  const valid = parseToolCallOutput('我先检查 `workspace`。\n' + dsml);
+  assert.equal(valid.type, 'tool_calls');
+  assert.equal(valid.prefixText, '我先检查 `workspace`。');
+
+  const doubled = '我先确认 `workspace`。\n{"tool_calls":[{"name":"ping","arguments":{}}]}\n再试一次\n{"tool_calls":[{"name":"ping","arguments":{}}]}';
+  assert.equal(parseToolCallOutput(doubled).type, 'invalid');
+});
+
+test('DSML accepts single-bar markers and optional whitespace after marker', () => {
+  const singleBar = dsml.replaceAll('｜｜', '｜');
+  const expected = parseToolCallOutput('我先查询。\n' + dsml);
+  assert.deepEqual(parseToolCallOutput('我先查询。\n' + singleBar), expected);
+  assert.deepEqual(parseToolCallOutput('我先查询。\n' + singleBar.replaceAll('｜ ', '｜')), expected);
+  assert.deepEqual(parseToolCallOutput('我先查询。\n' + singleBar.replaceAll('｜', '|')), expected);
+  // Mismatched bar counts must not parse as valid.
+  assert.equal(parseToolCallOutput(dsml.replace('<｜｜DSML｜｜ calls>', '<｜DSML｜ calls>')).type, 'invalid');
+});
+
+test('echoed Tool Protocol block is flagged invalid for retry while fenced quotes stay text', () => {
+  const echoed = '网页抓取被拦截了。\n\n[Tool Protocol] 以下工具可供调用：\n[{"name":"terminal","description":"Use `code`"}]';
+  assert.deepEqual(parseToolCallOutput(echoed), { type: 'invalid', reason: 'echoed_protocol' });
+
+  const quoted = '示例：\n```text\n[Tool Protocol] 以下工具可供调用：\n[]\n```';
+  assert.equal(parseToolCallOutput(quoted).type, 'text');
+});
+
+test('buildToolSystemPrompt uses compact JSON without pretty-print bloat', () => {
+  const prompt = buildToolSystemPrompt([{ name: 'ping', description: 'check', parameters: { type: 'object', properties: { a: { type: 'string' } } } }]);
+  assert.match(prompt, /\[\{"name":"ping"/);
+  assert.match(prompt, /禁止输出.*\[Tool Protocol\]/);
+});
+
+test('fenced tool-name blocks are flagged for retry while examples stay text', () => {
+  const bad = '先检查仓库。\n\n```terminal\ngh api repos/foo/bar\n```';
+  assert.deepEqual(parseToolCallOutput(bad), { type: 'invalid', reason: 'fenced_tool_block' });
+  const example = '示例：\n```terminal\nls -la\n```';
+  assert.equal(parseToolCallOutput(example).type, 'text');
+});
+
+test('domains, brackets, and ordinary Chinese prose in prefix do not suppress tool parsing', () => {
+  for (const prefix of [
+    '我将用浏览器打开 example.com 并读取页面标题。',
+    '我先查一下 [SILENT] 标记和配置格式。',
+    '不要紧，我先参考 config.yaml 查一下 sample.json。',
+  ]) {
+    const parsed = parseToolCallOutput(prefix + '\n\n' + dsml);
+    assert.equal(parsed.type, 'tool_calls', `failed for prefix: ${prefix}`);
+    assert.equal(parsed.prefixText, prefix);
+  }
+});
+
+test('DSML supports omitted string attribute and reversed parameter attribute order', () => {
+  const variant = [
+    '<｜DSML｜ calls>',
+    '<｜DSML｜ invoke name="lookup">',
+    '<｜DSML｜ parameter name="q">hello</｜DSML｜ parameter>',
+    '<｜DSML｜ parameter string="false" name="n">42</｜DSML｜ parameter>',
+    '</｜DSML｜ invoke>',
+    '</｜DSML｜ calls>',
+  ].join('\n');
+  assert.deepEqual(parseToolCallOutput(variant), {
+    type: 'tool_calls',
+    prefixText: '',
+    toolCalls: [{ name: 'lookup', arguments: { q: 'hello', n: 42 } }],
+  });
+});
+
+test('Hermes/Qwen <tool_call> blocks parse into OpenAI tool calls', () => {
+  const sample = '我先查一下。\n<tool_call>\n{"name":"lookup","arguments":{"q":"hi"}}\n</tool_call>\n<tool_call>{"name":"ping","arguments":{}}</tool_call>';
+  assert.deepEqual(parseToolCallOutput(sample), {
+    type: 'tool_calls',
+    prefixText: '我先查一下。',
+    toolCalls: [
+      { name: 'lookup', arguments: { q: 'hi' } },
+      { name: 'ping', arguments: {} },
+    ],
+  });
+  assert.equal(parseToolCallOutput('<tool_call>{broken}</tool_call>').type, 'invalid');
 });

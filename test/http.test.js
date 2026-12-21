@@ -3,6 +3,12 @@ const assert = require('node:assert/strict');
 const qoderCli = require('../clean/qodercn-cli');
 const { createApp, extractRequestOptions } = require('../clean/app');
 
+function fetch(url, options = {}) {
+  const headers = new Headers(options.headers);
+  headers.set('Authorization', 'Bearer test');
+  return globalThis.fetch(url, {...options, headers});
+}
+
 function listen(app) {
   return new Promise((resolve) => {
     const server = app.listen(0, '127.0.0.1', () => {
@@ -13,7 +19,7 @@ function listen(app) {
 }
 
 test('health and models endpoints are OpenAI-compatible enough for discovery', async () => {
-  const { server, baseUrl } = await listen(createApp());
+  const { server, baseUrl } = await listen(createApp('test'));
   try {
     const health = await fetch(`${baseUrl}/health`);
     assert.equal(health.status, 200);
@@ -38,7 +44,7 @@ test('streaming returns OpenAI-compatible SSE chunks', async () => {
     onDelta('OK');
     return 'OK';
   };
-  const { server, baseUrl } = await listen(createApp());
+  const { server, baseUrl } = await listen(createApp('test'));
   try {
     const streaming = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
@@ -66,7 +72,7 @@ test('true streaming forwards multiple deltas in real time', async () => {
     onDelta('!');
     return 'Hello world!';
   };
-  const { server, baseUrl } = await listen(createApp());
+  const { server, baseUrl } = await listen(createApp('test'));
   try {
     const streaming = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
@@ -91,7 +97,7 @@ test('true streaming forwards multiple deltas in real time', async () => {
 test('tool call messages are accepted (no longer rejected)', async () => {
   const originalRun = qoderCli.runQoderCnCli;
   qoderCli.runQoderCnCli = async () => 'I will help you.';
-  const { server, baseUrl } = await listen(createApp());
+  const { server, baseUrl } = await listen(createApp('test'));
   try {
     // Messages with tool_calls in history should now be accepted
     const toolCall = await fetch(`${baseUrl}/v1/chat/completions`, {
@@ -123,7 +129,7 @@ test('anthropic messages endpoint with tools injects tool definitions', async ()
     captured = input;
     return 'OK';
   };
-  const { server, baseUrl } = await listen(createApp());
+  const { server, baseUrl } = await listen(createApp('test'));
   try {
     const response = await fetch(`${baseUrl}/v1/messages`, {
       method: 'POST',
@@ -161,7 +167,7 @@ test('anthropic messages endpoint streams Anthropic SSE events', async () => {
     onDelta('OK');
     return 'OK';
   };
-  const { server, baseUrl } = await listen(createApp());
+  const { server, baseUrl } = await listen(createApp('test'));
   try {
     const response = await fetch(`${baseUrl}/v1/messages`, {
       method: 'POST',
@@ -193,7 +199,7 @@ test('anthropic true streaming forwards multiple deltas', async () => {
     onDelta('world');
     return 'Hello world';
   };
-  const { server, baseUrl } = await listen(createApp());
+  const { server, baseUrl } = await listen(createApp('test'));
   try {
     const response = await fetch(`${baseUrl}/v1/messages`, {
       method: 'POST',
@@ -224,7 +230,7 @@ test('anthropic true streaming forwards multiple deltas', async () => {
 });
 
 test('anthropic count_tokens returns an approximate input token count', async () => {
-  const { server, baseUrl } = await listen(createApp());
+  const { server, baseUrl } = await listen(createApp('test'));
   try {
     const response = await fetch(`${baseUrl}/v1/messages/count_tokens`, {
       method: 'POST',
@@ -285,7 +291,7 @@ test('extracts OpenCode and OpenAI-compatible model options', () => {
 test('OpenAI chat completions returns tool_calls when model outputs tool call JSON', async () => {
   const originalRun = qoderCli.runQoderCnCli;
   qoderCli.runQoderCnCli = async () => '```json\n{"tool_calls": [{"name": "read_file", "arguments": {"path": "/tmp/test.txt"}}]}\n```';
-  const { server, baseUrl } = await listen(createApp());
+  const { server, baseUrl } = await listen(createApp('test'));
   try {
     const response = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
@@ -319,7 +325,7 @@ test('OpenAI chat completions returns tool_calls when model outputs tool call JS
 test('OpenAI chat completions falls back to text when model outputs plain text with tools', async () => {
   const originalRun = qoderCli.runQoderCnCli;
   qoderCli.runQoderCnCli = async () => 'I cannot find that file.';
-  const { server, baseUrl } = await listen(createApp());
+  const { server, baseUrl } = await listen(createApp('test'));
   try {
     const response = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
@@ -344,7 +350,7 @@ test('OpenAI chat completions falls back to text when model outputs plain text w
 test('Anthropic messages endpoint returns tool_use blocks when model outputs tool call JSON', async () => {
   const originalRun = qoderCli.runQoderCnCli;
   qoderCli.runQoderCnCli = async () => '```json\n{"tool_calls": [{"name": "Read", "arguments": {"path": "/tmp/test.txt"}}]}\n```';
-  const { server, baseUrl } = await listen(createApp());
+  const { server, baseUrl } = await listen(createApp('test'));
   try {
     const response = await fetch(`${baseUrl}/v1/messages`, {
       method: 'POST',
@@ -376,7 +382,7 @@ test('Anthropic messages endpoint returns tool_use blocks when model outputs too
 test('Anthropic messages endpoint returns mixed text+tool_use when model outputs text before tool JSON', async () => {
   const originalRun = qoderCli.runQoderCnCli;
   qoderCli.runQoderCnCli = async () => 'Let me read that file for you.\n```json\n{"tool_calls": [{"name": "Read", "arguments": {"path": "/tmp/x"}}]}\n```';
-  const { server, baseUrl } = await listen(createApp());
+  const { server, baseUrl } = await listen(createApp('test'));
   try {
     const response = await fetch(`${baseUrl}/v1/messages`, {
       method: 'POST',
@@ -411,7 +417,7 @@ test('OpenAI chat completions with tool role messages formats tool results in pr
     captured = input;
     return 'The file says hello.';
   };
-  const { server, baseUrl } = await listen(createApp());
+  const { server, baseUrl } = await listen(createApp('test'));
   try {
     const response = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',

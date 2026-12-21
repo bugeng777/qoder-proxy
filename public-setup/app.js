@@ -1,5 +1,17 @@
 'use strict';
 
+let localApiKey;
+function localFetch(path, options = {}) {
+  if (new URL(path, location.href).origin !== location.origin) throw Error('Invalid origin');
+  if (!localApiKey) localApiKey = window.prompt('Qorder API Key')?.trim();
+  const headers = new Headers(options.headers);
+  if (localApiKey) headers.set('Authorization', 'Bearer ' + localApiKey);
+  return window.fetch(path, {...options, headers, redirect:'error'}).then(response => {
+    if (response.status === 401) localApiKey = undefined;
+    return response;
+  });
+}
+
 document.addEventListener('DOMContentLoaded', function () {
   var form = document.getElementById('setup-form');
   var saveBtn = document.getElementById('save-btn');
@@ -12,7 +24,7 @@ document.addEventListener('DOMContentLoaded', function () {
   var tokenInput = document.getElementById('token');
 
   // Load current config
-  fetch('/api/setup/config')
+  localFetch('/api/setup/config')
     .then(function (r) { return r.json(); })
     .then(function (data) {
       if (data.config) {
@@ -67,7 +79,7 @@ document.addEventListener('DOMContentLoaded', function () {
     saveBtn.textContent = '⏳ 保存中...';
     statusMsg.style.display = 'none';
 
-    fetch('/api/setup/save', {
+    localFetch('/api/setup/save', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(config),
@@ -112,7 +124,7 @@ document.addEventListener('DOMContentLoaded', function () {
   closeBtn.addEventListener('click', function () {
     closeBtn.disabled = true;
     closeBtn.textContent = '⏳ 关闭中...';
-    fetch('/api/setup/close', { method: 'POST' })
+    localFetch('/api/setup/close', { method: 'POST' })
       .then(function () {
         document.body.innerHTML =
           '<div style="display:flex;align-items:center;justify-content:center;height:100vh;color:#22c55e;font-size:1.2rem">' +

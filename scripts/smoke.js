@@ -12,6 +12,16 @@
  */
 
 const BASE_URL = process.env.SMOKE_BASE_URL || 'http://127.0.0.1:3000';
+function fetch(url, options = {}) {
+  const target = new URL(url);
+  if (target.hostname !== '127.0.0.1') throw Error('Local smoke tests require 127.0.0.1');
+  const headers = new Headers(options.headers);
+  headers.set('Authorization', 'Bearer ' + require('../clean/access').loadKey());
+  return globalThis.fetch(url, {...options, headers, redirect:'error'});
+}
+const local = new URL(BASE_URL).port === '8317';
+const model = local ? 'auto' : 'qoder-cn';
+const extraEndpoint = local ? '/v1/responses' : '/v1/messages';
 const args = process.argv.slice(2);
 const fullMode = args.includes('--full');
 
@@ -78,16 +88,16 @@ async function testModels() {
   assert(Array.isArray(data.data) && data.data.length > 0, 'Expected non-empty model list');
 
   const ids = data.data.map((m) => m.id);
-  assert(ids.includes('qoder-cn'), 'Missing model "qoder-cn"');
-  assert(ids.includes('qwen3.7-max'), 'Missing model "qwen3.7-max"');
-  assert(ids.includes('deepseek-v4-flash'), 'Missing model "deepseek-v4-flash"');
+  assert(ids.includes(model), 'Missing default model ' + model);
+  assert(ids.every(id => typeof id === 'string' && id.length), 'Invalid model IDs');
+  assert(new Set(ids).size === ids.length, 'Duplicate model IDs');
 
   console.log(`        Models: ${ids.join(', ')}`);
 }
 
 async function testChatCompletions() {
   const { status, data } = await request('POST', '/v1/chat/completions', {
-    model: 'qoder-cn',
+    model,
     messages: [{ role: 'user', content: 'Reply with exactly: SMOKE_OK' }],
   });
   assert(status === 200, `Expected status 200, got ${status}`);
@@ -102,7 +112,7 @@ async function testChatCompletionsStream() {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
-      model: 'qoder-cn',
+      model,
       stream: true,
       messages: [{ role: 'user', content: 'Reply with exactly: SMOKE_OK' }],
     }),
@@ -118,9 +128,14 @@ async function testChatCompletionsStream() {
   assert(text.includes('chat.completion.chunk'), 'Expected chat.completion.chunk objects');
 }
 
-async function testAnthropicMessages() {
+async function testExtraEndpoint() {
+  if (local) {
+    const {status,data} = await request('POST',extraEndpoint,{model,input:'Reply only SMOKE_OK'});
+    assert(status === 200 && data.status === 'completed' && data.output[0]?.content[0]?.text, 'Expected completed text');
+    return;
+  }
   const { status, data } = await request('POST', '/v1/messages', {
-    model: 'qoder-cn',
+    model,
     max_tokens: 64,
     messages: [{ role: 'user', content: 'Reply with exactly: SMOKE_OK' }],
   });
@@ -158,11 +173,11 @@ async function main() {
     console.log('  Full checks (real model calls):');
     await check('POST /v1/chat/completions', testChatCompletions);
     await check('POST /v1/chat/completions (stream)', testChatCompletionsStream);
-    await check('POST /v1/messages', testAnthropicMessages);
+    await check('POST ' + extraEndpoint, testExtraEndpoint);
   } else {
     skip('POST /v1/chat/completions', 'use --full to test (requires a valid PAT and live model access)');
     skip('POST /v1/chat/completions (stream)', 'use --full to test');
-    skip('POST /v1/messages', 'use --full to test');
+    skip('POST ' + extraEndpoint, 'use --full to test');
   }
 
   console.log(`\n  Results: ${passed} passed, ${failed} failed, ${skipped} skipped\n`);

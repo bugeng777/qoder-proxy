@@ -49,7 +49,9 @@ test('builds qoderclicn print-mode args without unsupported flags', () => {
   assert.equal(args.at(-2), '--');
   assert.equal(args.at(-1), 'hello');
   assert.equal(args.includes('--max-turns=1'), false);
-  assert.equal(args.includes('--tools'), false);
+  assert.equal(args[args.indexOf('--tools') + 1], '');
+  assert.ok(args.includes('--strict-mcp-config'));
+  assert.ok(!args.includes('--dangerously-skip-permissions'));
 });
 
 test('builds qoderclicn reasoning effort args when requested', () => {
@@ -289,4 +291,86 @@ test('fixLongAppendSystemPrompt keeps args when command line is short', () => {
   } finally {
     Object.defineProperty(process, 'platform', originalPlatform);
   }
+});
+
+test('international CLI receives exact output presets without rounding other limits', t => {
+  const previous = process.env.CLI_BACKEND;
+  t.after(() => {
+    if (previous === undefined) delete process.env.CLI_BACKEND;
+    else process.env.CLI_BACKEND = previous;
+  });
+  function output(maxOutputTokens) {
+    const args = buildCliArgs({model:'DeepSeek-Flash', prompt:null, maxOutputTokens});
+    return args[args.indexOf('--max-output-tokens') + 1];
+  }
+  process.env.CLI_BACKEND='global';
+  assert.equal(output(16384),'16k');
+  assert.equal(output('32768'),'32k');
+  assert.equal(output(128000),'128000');
+  process.env.CLI_BACKEND='cn';
+  assert.equal(output(32768),'32768');
+});
+
+test('413 diagnostics are not emitted as assistant answers before a failed result',()=>{
+  const {streamRecords}=require('../clean/qodercn-cli');
+  const diagnostic='inference.remoteChat.stream failed (413): Error in upstream response';
+  const line=JSON.stringify({type:'assistant',message:{content:[{type:'text',text:diagnostic}]}});
+  const output=[];
+  const records=streamRecords(delta=>output.push(delta));
+  records.read(line);
+  assert.deepEqual(output,[]);
+  assert.throws(()=>records.read(JSON.stringify({type:'result',is_error:true})),
+    {status:413,code:'upstream_request_too_large'});
+  assert.deepEqual(output,[]);
+  assert.throws(()=>extractAssistantContent(JSON.stringify({type:'result',is_error:true,result:diagnostic})),{status:413});
+  const valid=streamRecords(delta=>output.push(delta));
+  valid.read(line);
+  valid.read(JSON.stringify({type:'result',is_error:false}));
+  valid.flush();
+  assert.deepEqual(output,[diagnostic]);
+});
+
+test('global single user input avoids JSON escaping and preserves special characters',()=>{
+  const text='const s = "A";\nfoo("B");\n'.repeat(30000);
+  const prompt=content=>buildPrompt([{role:'user',content}],[],true);
+  assert.equal(prompt(text),text);
+  for(const cmd of [' /clear','!command','@file','#memory'])assert.notEqual(prompt(cmd),cmd);
+  assert.match(buildPrompt([{role:'user',content:text}],[{name:'lookup'}],true),/Tool Protocol/);
+  const turns=[{role:'user',content:'a'},{role:'assistant',content:'b'},{role:'user',content:'c'}];
+  assert.deepEqual(JSON.parse(buildPrompt(turns,[],true).split('\n\n').at(-1)).messages,turns);
+});
+test('CLI result errors array preserves 413 without exposing upstream detail',()=>{
+  const r={type:'result',is_error:true,errors:['inference.remoteChat.stream failed (413): Error in upstream response']};
+  assert.throws(()=>extractAssistantContent(JSON.stringify(r)),{status:413,code:'upstream_request_too_large'});
+});
+
+test('normalizeMessages preserves tool name and serializes object tool_call arguments', () => {
+  const { normalizeMessages } = require('../clean/qodercn-cli');
+  const out = normalizeMessages([
+    { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'lookup', arguments: { q: 'hi' } } }] },
+    { role: 'tool', tool_call_id: 'c1', name: 'lookup', content: 'ok' },
+  ]);
+  assert.match(out[0].content, /with arguments: \{"q":"hi"\}/);
+  assert.equal(out[1].content, '<tool_result id="c1" name="lookup">\nok\n</tool_result>');
+});
+
+test('prepareCliPrompts places Tool Protocol in system prompt for global CLI when under limit', () => {
+  const { prepareCliPrompts } = require('../clean/qodercn-cli');
+  const msgs = [{ role: 'system', content: 'You are helpful.' }, { role: 'user', content: 'hi' }];
+  const tools = [{ name: 'terminal', description: 'Run shell', parameters: { type: 'object' } }];
+  const small = prepareCliPrompts(msgs, tools, { name: 'global' });
+  assert.match(small.appendSystemPrompt, /You are helpful\./);
+  assert.match(small.appendSystemPrompt, /\[Tool Protocol\]/);
+  assert.equal(small.prompt, 'hi');
+
+  const huge = prepareCliPrompts(msgs, [{ name: 'big', description: 'x'.repeat(140000), parameters: {} }], { name: 'global' });
+  assert.equal(huge.appendSystemPrompt, 'You are helpful.');
+  assert.match(huge.prompt, /\[Tool Protocol\]/);
+});
+
+test('buildCliArgs supports --system-prompt override and --setting-sources', () => {
+  const args = buildCliArgs({ prompt: null, model: 'DeepSeek-Flash', systemPrompt: 'sys', settingSources: 'user' });
+  assert.equal(args[args.indexOf('--system-prompt') + 1], 'sys');
+  assert.equal(args.includes('--append-system-prompt'), false);
+  assert.equal(args[args.indexOf('--setting-sources') + 1], 'user');
 });

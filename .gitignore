@@ -8,3 +8,5 @@ node_modules/
 MAINTENANCE_LOCAL.md
 usage.json
 .qoder/
+.DS_Store
+*.app/

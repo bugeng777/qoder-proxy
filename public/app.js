@@ -1,5 +1,17 @@
 'use strict';
 
+let localApiKey;
+function localFetch(path, options = {}) {
+  if (new URL(path, location.href).origin !== location.origin) throw Error('Invalid origin');
+  if (!localApiKey) localApiKey = window.prompt('Qorder API Key')?.trim();
+  const headers = new Headers(options.headers);
+  if (localApiKey) headers.set('Authorization', 'Bearer ' + localApiKey);
+  return window.fetch(path, {...options, headers, redirect:'error'}).then(response => {
+    if (response.status === 401) localApiKey = undefined;
+    return response;
+  });
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // Qoder Proxy — Web Console App
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -101,7 +113,7 @@ function api(path, options) {
     { headers: { 'Content-Type': 'application/json' } },
     options || {}
   );
-  return fetch(path, opts).then(function (res) {
+  return localFetch(path, opts).then(function (res) {
     if (!res.ok) {
       return res.json().then(function (body) {
         throw new Error(body.error?.message || 'Request failed: ' + res.status);
@@ -118,7 +130,7 @@ function loadDashboard() {
   if (!container || container.dataset.loaded === '1') return;
   container.innerHTML = '<div class="loading">Loading...</div>';
 
-  Promise.all([fetch('/').then(function(r){return r.json()}), fetch('/health'), fetch('/v1/models')])
+  Promise.all([localFetch('/').then(function(r){return r.json()}), localFetch('/health'), localFetch('/v1/models')])
     .then(function (data) {
       var info = data[0];
       var models = data[2];
@@ -161,7 +173,7 @@ function loadModels() {
   if (!container || container.dataset.loaded === '1') return;
   container.innerHTML = '<div class="loading">Loading...</div>';
 
-  fetch('/v1/models')
+  localFetch('/v1/models')
     .then(function (res) { return res.json(); })
     .then(function (data) {
       if (!data.data || data.data.length === 0) {
@@ -245,7 +257,7 @@ function initChat() {
   if (!sendBtn || !textarea) return;
 
   // Populate model dropdown
-  fetch('/v1/models')
+  localFetch('/v1/models')
     .then(function (res) { return res.json(); })
     .then(function (data) {
       if (!data.data || !modelSelect) return;
@@ -347,7 +359,7 @@ function loadUsage() {
   if (!container || container.dataset.loaded === '1') return;
   container.innerHTML = '<div class="loading">Loading...</div>';
 
-  fetch('/usage/local')
+  localFetch('/usage/local')
     .then(function (res) { return res.json(); })
     .then(function (data) {
       var modelRows = '';

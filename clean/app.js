@@ -1,7 +1,7 @@
 require('dotenv').config();
 
 const express = require('express');
-const cors = require('cors');
+const { bearer, loadKey } = require('./access');
 const { anthropicError, openAiError, AppError } = require('./errors');
 const { log } = require('./logger');
 const qoderCli = require('./qodercn-cli');
@@ -23,7 +23,7 @@ const {
 } = require('./tool-parser');
 const path = require('path');
 const { trackRequest, getUsage, resetUsage, saveUsage, extractTextFromMessages } = require('./usage');
-const { executeToolCall } = require('./tools-executor');
+
 
 const MODEL_ID = DEFAULT_MODEL_ID;
 
@@ -39,7 +39,7 @@ function validateChatRequest(body) {
       throw new AppError(400, 'invalid_messages', 'Each message must be an object.');
     }
     // Allow system, user, assistant, and tool roles for multi-turn tool use
-    if (!['system', 'user', 'assistant', 'tool'].includes(message.role)) {
+    if (!['system', 'developer', 'user', 'assistant', 'tool'].includes(message.role)) {
       throw new AppError(400, 'unsupported_role', `Unsupported message role: ${message.role}`);
     }
   }
@@ -211,15 +211,35 @@ function writeChatCompletionStream(res, { model, content }) {
   res.end();
 }
 
-function createApp() {
+function createApp(key = loadKey()) {
   const app = express();
   app.disable('x-powered-by');
-  app.use(cors({ origin: true }));
-  app.use(express.json({ limit: '1mb' }));
+
 
   app.get('/health', (_req, res) => {
     res.json({ ok: true });
   });
+
+  // --- Static Web Console at /ui ---
+  const publicDir = path.join(__dirname, '..', 'public');
+
+  // Redirect /ui → /ui/ so relative asset paths resolve correctly in the browser
+  app.use('/ui', (req, res, next) => {
+    if (req.originalUrl === '/ui' || req.originalUrl === '/ui?') {
+      return res.redirect(301, '/ui/');
+    }
+    next();
+  });
+
+  // Serve /ui/ → index.html, and static assets under /ui/*
+  app.get('/ui/', (_req, res) => {
+    res.sendFile(path.join(publicDir, 'index.html'));
+  });
+
+  app.use('/ui', express.static(publicDir));
+
+  app.use(bearer(key));
+  app.use(express.json({ limit: '1mb' }));
 
   app.get('/', (_req, res) => {
     const backend = qoderCli.getCliBackend();
@@ -341,102 +361,11 @@ function createApp() {
         return;
       }
 
-      // Non-streaming path (or tool calls with stream=true → downgraded)
-      // Build working messages for potential tool-call loops
-      let workingMessages = [...req.body.messages];
-      let finalContent = '';
-      let finalParsedOutput = null;
-      let toolCallDepth = 0;
-      const MAX_TOOL_CALL_DEPTH = 10;
-
-      while (toolCallDepth < MAX_TOOL_CALL_DEPTH) {
-        const content = await qoderCli.runQoderCnCli({
-          messages: workingMessages,
-          model,
-          tools: normalizedTools,
-          reasoningEffort: requestOptions.reasoningEffort,
-          contextWindow: requestOptions.contextWindow,
-          maxOutputTokens: requestOptions.maxOutputTokens,
-          signal: controller.signal,
-        });
-
-        finalContent = content;
-
-        // Parse the output for tool calls if tools were provided
-        let parsedOutput = null;
-        if (normalizedTools) {
-          parsedOutput = parseToolCallOutput(content);
-          if (parsedOutput && parsedOutput.type === 'tool_calls') {
-            log('chat tool calls detected', {
-              tool_count: parsedOutput.toolCalls.length,
-              tools: parsedOutput.toolCalls.map((t) => t.name),
-            });
-          } else {
-            log('chat no tool calls detected', { response_type: parsedOutput?.type || 'text' });
-          }
-        }
-
-        finalParsedOutput = parsedOutput;
-
-        // If no tool calls, we're done
-        if (!parsedOutput || parsedOutput.type !== 'tool_calls') {
-          break;
-        }
-
-        // Execute tool calls and build tool result messages
-        const toolResults = [];
-        const assistantToolCalls = [];
-
-        for (const toolCall of parsedOutput.toolCalls) {
-          const callId = generateCallId('call_');
-          assistantToolCalls.push({
-            id: callId,
-            type: 'function',
-            function: {
-              name: toolCall.name,
-              arguments: JSON.stringify(toolCall.arguments || {}),
-            },
-          });
-
-          log('executing tool', { name: toolCall.name, arguments: toolCall.arguments });
-          const result = await executeToolCall(toolCall);
-          log('tool result', { name: toolCall.name, result });
-
-          toolResults.push({
-            role: 'tool',
-            tool_call_id: callId,
-            content: JSON.stringify(result),
-          });
-        }
-
-        // Add assistant message with tool_calls
-        workingMessages.push({
-          role: 'assistant',
-          content: parsedOutput.prefixText || null,
-          tool_calls: assistantToolCalls,
-        });
-
-        // Add tool result messages
-        workingMessages.push(...toolResults);
-
-        toolCallDepth++;
-      }
-
-      if (toolCallDepth >= MAX_TOOL_CALL_DEPTH) {
-        log('warning: max tool call depth reached', { depth: MAX_TOOL_CALL_DEPTH });
-      }
-
-      if (req.body.stream) {
-        // Tool calls are not streamed — downgrade to non-streaming response
-        if (finalParsedOutput && finalParsedOutput.type === 'tool_calls') {
-          res.json(createChatCompletion({ model, content: finalContent, parsedOutput: finalParsedOutput }));
-        } else {
-          writeChatCompletionStream(res, { model, content: finalContent });
-        }
-      } else {
-        res.json(createChatCompletion({ model, content: finalContent, parsedOutput: finalParsedOutput }));
-      }
-      log('chat request completed', { duration_ms: Date.now() - started, tool_call_depth: toolCallDepth });
+      const finalContent = await qoderCli.runQoderCnCli({
+        messages: req.body.messages, model, tools: normalizedTools, ...requestOptions, signal: controller.signal,
+      });
+      const parsedOutput = normalizedTools?.length ? parseToolCallOutput(finalContent) : null;
+      res.json(createChatCompletion({ model, content: finalContent, parsedOutput }));
       trackRequest({
         model,
         inputText: extractTextFromMessages(req.body.messages),
@@ -558,102 +487,11 @@ function createApp() {
         return;
       }
 
-      // Non-streaming path (or tool calls with stream=true → downgraded)
-      // Build working messages for potential tool-call loops
-      let workingMessagesAnthropic = [...messages];
-      let anthropicContent = '';
-      let anthropicParsedOutput = null;
-      let anthropicToolDepth = 0;
-      const MAX_ANTHROPIC_TOOL_DEPTH = 10;
-
-      while (anthropicToolDepth < MAX_ANTHROPIC_TOOL_DEPTH) {
-        const content = await qoderCli.runQoderCnCli({
-          messages: workingMessagesAnthropic,
-          model,
-          tools,
-          reasoningEffort: requestOptions.reasoningEffort,
-          contextWindow: requestOptions.contextWindow,
-          maxOutputTokens: requestOptions.maxOutputTokens || req.body.max_tokens,
-          signal: controller.signal,
-        });
-
-        anthropicContent = content;
-
-        // Parse the output for tool calls if tools were provided
-        let parsedOutput = null;
-        if (tools) {
-          parsedOutput = parseToolCallOutput(content);
-          if (parsedOutput && parsedOutput.type === 'tool_calls') {
-            log('anthropic tool calls detected', {
-              tool_count: parsedOutput.toolCalls.length,
-              tools: parsedOutput.toolCalls.map((t) => t.name),
-            });
-          } else {
-            log('anthropic no tool calls detected', { response_type: parsedOutput?.type || 'text' });
-          }
-        }
-
-        anthropicParsedOutput = parsedOutput;
-
-        // If no tool calls, we're done
-        if (!parsedOutput || parsedOutput.type !== 'tool_calls') {
-          break;
-        }
-
-        // Execute tool calls and build tool result messages
-        const toolResults = [];
-        const assistantToolCalls = [];
-
-        for (const toolCall of parsedOutput.toolCalls) {
-          const callId = generateCallId('call_');
-          assistantToolCalls.push({
-            id: callId,
-            type: 'function',
-            function: {
-              name: toolCall.name,
-              arguments: JSON.stringify(toolCall.arguments || {}),
-            },
-          });
-
-          log('executing anthropic tool', { name: toolCall.name, arguments: toolCall.arguments });
-          const result = await executeToolCall(toolCall);
-          log('anthropic tool result', { name: toolCall.name, result });
-
-          toolResults.push({
-            role: 'tool',
-            tool_call_id: callId,
-            content: JSON.stringify(result),
-          });
-        }
-
-        // Add assistant message with tool_calls
-        workingMessagesAnthropic.push({
-          role: 'assistant',
-          content: parsedOutput.prefixText || null,
-          tool_calls: assistantToolCalls,
-        });
-
-        // Add tool result messages
-        workingMessagesAnthropic.push(...toolResults);
-
-        anthropicToolDepth++;
-      }
-
-      if (anthropicToolDepth >= MAX_ANTHROPIC_TOOL_DEPTH) {
-        log('warning: max anthropic tool call depth reached', { depth: MAX_ANTHROPIC_TOOL_DEPTH });
-      }
-
-      if (req.body.stream) {
-        // Tool calls are not streamed — downgrade to non-streaming response
-        if (anthropicParsedOutput && anthropicParsedOutput.type === 'tool_calls') {
-          res.json(createAnthropicMessage({ model, content: anthropicContent, parsedOutput: anthropicParsedOutput }));
-        } else {
-          writeAnthropicMessageStream(res, { model, content: anthropicContent });
-        }
-      } else {
-        res.json(createAnthropicMessage({ model, content: anthropicContent, parsedOutput: anthropicParsedOutput }));
-      }
-      log('anthropic message request completed', { duration_ms: Date.now() - started, tool_call_depth: anthropicToolDepth });
+      const anthropicContent = await qoderCli.runQoderCnCli({
+        messages, model, tools, ...requestOptions, signal: controller.signal,
+      });
+      const parsedOutput = tools?.length ? parseToolCallOutput(anthropicContent) : null;
+      res.json(createAnthropicMessage({ model, content: anthropicContent, parsedOutput }));
       trackRequest({
         model,
         inputText: extractTextFromMessages(req.body.messages),
@@ -694,24 +532,6 @@ function createApp() {
     resetUsage();
     res.json({ ok: true });
   });
-
-  // --- Static Web Console at /ui ---
-  const publicDir = path.join(__dirname, '..', 'public');
-
-  // Redirect /ui → /ui/ so relative asset paths resolve correctly in the browser
-  app.use('/ui', (req, res, next) => {
-    if (req.originalUrl === '/ui' || req.originalUrl === '/ui?') {
-      return res.redirect(301, '/ui/');
-    }
-    next();
-  });
-
-  // Serve /ui/ → index.html, and static assets under /ui/*
-  app.get('/ui/', (_req, res) => {
-    res.sendFile(path.join(publicDir, 'index.html'));
-  });
-
-  app.use('/ui', express.static(publicDir));
 
   app.use((_req, res) => {
     openAiError(res, new AppError(404, 'not_found', 'Route not found.'));

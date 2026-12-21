@@ -200,7 +200,7 @@ function showHelp() {
   console.log('');
   console.log('  Options:');
   console.log('    --port, -p <port>       Proxy port (default: 3000)');
-  console.log('    --host <host>           Bind host (default: 127.0.0.1)');
+  console.log('    --host <host>           Loopback only (127.0.0.1)');
   console.log('    --backend, -b <cn|global>  CLI backend (default: cn)');
   console.log('    --token, -t <token>     Authentication token');
   console.log('    --setup-port <port>     Setup UI port (default: 3001)');
