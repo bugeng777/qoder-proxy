@@ -165,6 +165,13 @@ function localApp(key, runner = cli, prefs = preferences(), prober = null) {
     if (req.get('if-none-match') === etag) return res.status(304).end();
     return res.json(bundle);
   });
+  app.get('/v1/qoder/stats', (_, res) => {
+    return res.set('Cache-Control', 'no-store').json(prefs.stats);
+  });
+  app.post('/v1/qoder/stats/reset', (_, res) => {
+    prefs.resetStats?.();
+    return res.set('Cache-Control', 'no-store').json({ ok: true, stats: prefs.stats });
+  });
   app.get('/v1/qoder/probe', (_, res) => {
     if (!prober) return res.status(503).json({ error: { type: 'service_unavailable', code: 'prober_unavailable', message: 'Auto-prober is not enabled.' } });
     return res.set('Cache-Control', 'no-store').json(prober.getStatus());
@@ -460,7 +467,10 @@ if (require.main === module) {
   const warmed = loadModelCache(cacheFile);
   if (!warmed) MODELS.splice(0,MODELS.length,{id:'auto',cliModel:'auto'});
   const update = () => refresh(cacheFile).catch(()=>console.warn('Model refresh failed'));
-  const prefs = preferences(path.join(stateDir,'preferences.json'));
+  const prefs = preferences(path.join(stateDir,'preferences.json'), {
+    statsFile: path.join(stateDir,'model-stats.json'),
+    seedLogFile: path.join(stateDir,'server.log'),
+  });
   const prober = createAutoProber({
     stateDir,
     cliCommand: process.env.CLI_COMMAND,

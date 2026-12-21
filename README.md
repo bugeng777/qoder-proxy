@@ -44,6 +44,7 @@
   ```
 - **对话内切换模型**：接入后在微信/QQ/移动端直接发 `我要切换模型`、`切换模型 Qwen4-Max`、`384K输出`、`思考可控` 或序号回复即可切换，发 `/qoder-sync` 可立刻刷新代理端兼容规则。详细说明见 [LOCAL-API.md](LOCAL-API.md) 与 [hermes-plugin/README.md](hermes-plugin/README.md)。
 - **Qoder CLI 版本变化自动重测（每日 1 次）**：代理每 24 小时自动检测本地 `qodercli --version` 与 `--list-models`；版本变化时自动全量重测全部模型能力，同版本仅新增模型时自动增量探测新模型，并原子刷新 `model-capabilities.json` 与 `/v1/qoder/compat`。也可随时手动执行 `./scripts/local-api.sh probe-models --status|--check|--force` 或在 macOS 菜单栏点击 **「立即重测」**。
+- **分模型速度 & 稳定性统计面板**：macOS 菜单栏「请求统计」页（与 `GET /v1/qoder/stats`）按模型持久化累计平均耗时、中位耗时（P50）、成功率与工具重试率，支持按次数/耗时/成功率/重试率排序及一键清空，重启不丢失。
 
 支持两个后端：
 

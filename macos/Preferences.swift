@@ -64,17 +64,41 @@ struct CapPill: View {
 struct Counts: Decodable, Identifiable {
     var id: String
     var success, failed: Int
+    var total: Int?
+    var successRate: Double?
+    var avgMs, p50Ms, minMs, maxMs, lastMs: Int?
+    var lastOk: Bool?
+    var lastAt: String?
+    var toolRequests, toolRetries, totalRetries: Int?
+    var toolRetryRate: Double?
+
+    var totalCount: Int { total ?? (success + failed) }
+    var computedSuccessRate: Double? {
+        if let successRate { return successRate }
+        let n = totalCount
+        return n > 0 ? (Double(success) / Double(n)) * 100.0 : nil
+    }
+}
+struct Totals: Decodable {
+    var total, success, failed: Int
+    var successRate: Double?
+    var avgMs: Int?
+    var toolRequests, toolRetries: Int
+    var toolRetryRate: Double?
 }
 struct Latest: Decodable {
     var model: String
     var ok: Bool
     var ms: Int
+    var tools, retries: Int?
     var thinking, reasoningEffort: String?
     var thinkingBudget, contextWindow, maxOutputTokens: Int?
 }
 struct Metrics: Decodable {
     var started: Double
+    var since, updatedAt: String?
     var active, waiting, success, failed: Int
+    var totals: Totals?
     var models: [Counts]
     var last: Latest?
 }
@@ -150,6 +174,7 @@ final class PanelStore: ObservableObject {
 
     func refresh() { print("{}"); fflush(stdout) }
     func setupHermes() { print("{\"setupHermes\":true}"); fflush(stdout) }
+    func resetStats() { print("{\"resetStats\":true}"); fflush(stdout) }
     func probeModels(force: Bool = false) {
         print("{\"probeModels\":true,\"force\":\(force ? "true" : "false")}")
         fflush(stdout)
@@ -400,6 +425,292 @@ struct ModelList: View {
     }
 }
 
+private func formatDurationMs(_ ms: Int) -> String {
+    if ms < 1000 { return "\(ms)ms" }
+    if ms < 60_000 { return String(format: "%.1fs", Double(ms) / 1000.0) }
+    let mins = ms / 60_000
+    let secs = Double(ms % 60_000) / 1000.0
+    return String(format: "%dm%.0fs", mins, secs)
+}
+
+private func formatPercent(_ value: Double) -> String {
+    if value >= 99.95 { return "100%" }
+    if value <= 0.04 { return "0%" }
+    return String(format: "%.1f%%", value)
+}
+
+private func formatIsoShort(_ iso: String?) -> String? {
+    guard let iso else { return nil }
+    let parser = ISO8601DateFormatter()
+    parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    let date = parser.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
+    guard let date else { return nil }
+    let fmt = DateFormatter()
+    fmt.dateFormat = "MM-dd HH:mm"
+    return fmt.string(from: date)
+}
+
+enum StatsSort: String, CaseIterable, Identifiable {
+    case calls = "调用次数"
+    case speed = "平均耗时"
+    case stability = "成功率"
+    case retries = "工具重试率"
+    var id: String { rawValue }
+}
+
+struct StatSummaryCard: View {
+    let title: String
+    let value: String
+    var detail: String? = nil
+    var tint: Color = .primary
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.system(size: 10.5)).foregroundStyle(.secondary)
+            Text(value).font(.system(size: 16, weight: .semibold, design: .rounded)).foregroundStyle(tint).monospacedDigit()
+            if let detail {
+                Text(detail).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.15), lineWidth: 1))
+    }
+}
+
+struct ModelStatsView: View {
+    @ObservedObject var store: PanelStore
+    let info: Snapshot
+    @State private var sortBy: StatsSort = .calls
+    @State private var confirmReset = false
+
+    private var sortedRows: [Counts] {
+        let rows = info.stats.models
+        switch sortBy {
+        case .calls:
+            return rows.sorted { ($0.totalCount, -($0.avgMs ?? Int.max)) > ($1.totalCount, -($1.avgMs ?? Int.max)) }
+        case .speed:
+            return rows.sorted { ($0.avgMs ?? Int.max) < ($1.avgMs ?? Int.max) }
+        case .stability:
+            return rows.sorted { ($0.computedSuccessRate ?? -1, $0.totalCount) > ($1.computedSuccessRate ?? -1, $1.totalCount) }
+        case .retries:
+            return rows.sorted { ($0.toolRetryRate ?? -1, $0.toolRequests ?? 0) > ($1.toolRetryRate ?? -1, $1.toolRequests ?? 0) }
+        }
+    }
+
+    private func successTint(_ rate: Double?) -> Color {
+        guard let rate else { return .secondary }
+        if rate >= 95 { return .green }
+        if rate >= 80 { return .orange }
+        return .red
+    }
+
+    private func latencyTint(_ ms: Int?) -> Color {
+        guard let ms else { return .secondary }
+        if ms <= 8000 { return .green }
+        if ms <= 20000 { return .blue }
+        return .orange
+    }
+
+    private func retryTint(_ rate: Double?) -> Color {
+        guard let rate else { return .secondary }
+        if rate == 0 { return .green }
+        if rate <= 10 { return .orange }
+        return .red
+    }
+
+    var body: some View {
+        let stats = info.stats
+        let totals = stats.totals
+        let totalCalls = totals?.total ?? (stats.success + stats.failed)
+        let totalSuccess = totals?.success ?? stats.success
+        let totalFailed = totals?.failed ?? stats.failed
+        let overallSuccess = totals?.successRate ?? (totalCalls > 0 ? Double(totalSuccess) / Double(totalCalls) * 100.0 : nil)
+        let overallAvg = totals?.avgMs
+        let overallToolReqs = totals?.toolRequests ?? 0
+        let overallToolRetries = totals?.toolRetries ?? 0
+        let overallRetryRate = totals?.toolRetryRate
+        let rows = sortedRows
+
+        VStack(spacing: 0) {
+            VStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    StatSummaryCard(
+                        title: "累计调用",
+                        value: "\(totalCalls)",
+                        detail: "\(totalSuccess) 成功 / \(totalFailed) 失败"
+                    )
+                    StatSummaryCard(
+                        title: "综合成功率",
+                        value: overallSuccess.map(formatPercent) ?? "—",
+                        detail: "本次 \(stats.success)/\(stats.success + stats.failed)",
+                        tint: successTint(overallSuccess)
+                    )
+                    StatSummaryCard(
+                        title: "全局平均耗时",
+                        value: overallAvg.map(formatDurationMs) ?? "—",
+                        detail: "并发 \(stats.active) · 排队 \(stats.waiting)",
+                        tint: latencyTint(overallAvg)
+                    )
+                    StatSummaryCard(
+                        title: "工具重试率",
+                        value: overallRetryRate.map(formatPercent) ?? "—",
+                        detail: overallToolReqs > 0 ? "\(overallToolRetries) / \(overallToolReqs) 次工具调用" : "暂无工具调用",
+                        tint: retryTint(overallRetryRate)
+                    )
+                }
+                HStack(spacing: 6) {
+                    Text("排序").font(.caption).foregroundStyle(.secondary)
+                    ForEach(StatsSort.allCases) { item in
+                        let active = sortBy == item
+                        Button(item.rawValue) { sortBy = item }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 11, weight: active ? .semibold : .regular))
+                            .foregroundStyle(active ? Color.white : Color.secondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3.5)
+                            .background(active ? Color.accentColor : Color.secondary.opacity(0.12), in: Capsule())
+                    }
+                    Spacer()
+                    Button("清空统计") { confirmReset = true }
+                        .controlSize(.small)
+                        .disabled(totalCalls == 0)
+                        .confirmationDialog("确定清空所有累计模型统计？", isPresented: $confirmReset) {
+                            Button("清空统计", role: .destructive) { store.resetStats() }
+                            Button("取消", role: .cancel) {}
+                        } message: {
+                            Text("将重置按模型的平均耗时、成功率和工具重试率历史数据。")
+                        }
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            Divider()
+            ScrollView {
+                VStack(spacing: 0) {
+                    if rows.isEmpty {
+                        VStack(spacing: 6) {
+                            Text("暂无模型请求记录").foregroundStyle(.secondary)
+                            Text("发起任意对话后，这里将按模型统计平均耗时、成功率和工具重试率。")
+                                .font(.caption).foregroundStyle(.tertiary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 48)
+                    } else {
+                        ForEach(rows) { row in
+                            let rate = row.computedSuccessRate
+                            let toolReqs = row.toolRequests ?? 0
+                            let toolRetries = row.toolRetries ?? 0
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 8) {
+                                    Text(row.id)
+                                        .font(.system(size: 13, weight: .medium, design: .monospaced))
+                                        .lineLimit(1)
+                                    if info.config.defaultModel == row.id {
+                                        CapPill(text: "默认", tint: .accentColor)
+                                    }
+                                    CapPill(text: "\(row.totalCount) 次", tint: .secondary)
+                                    Spacer()
+                                    if let lastAt = formatIsoShort(row.lastAt) {
+                                        Text(lastAt).font(.system(size: 10.5)).foregroundStyle(.tertiary).monospacedDigit()
+                                    }
+                                    Button("设置") {
+                                        store.selected = row.id
+                                        store.tab = 0
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .font(.system(size: 11.5))
+                                }
+                                HStack(spacing: 6) {
+                                    if let rate {
+                                        CapPill(
+                                            text: "成功 \(formatPercent(rate))",
+                                            systemImage: rate >= 95 ? "checkmark.circle" : "exclamationmark.triangle",
+                                            tint: successTint(rate)
+                                        )
+                                    }
+                                    if let avg = row.avgMs {
+                                        let p50Part = row.p50Ms.map { " · P50 \(formatDurationMs($0))" } ?? ""
+                                        CapPill(
+                                            text: "均 \(formatDurationMs(avg))\(p50Part)",
+                                            systemImage: "gauge.with.needle",
+                                            tint: latencyTint(avg)
+                                        )
+                                    }
+                                    if toolReqs > 0, let retryRate = row.toolRetryRate {
+                                        CapPill(
+                                            text: retryRate == 0
+                                                ? "工具 0% 重试 (\(toolReqs))"
+                                                : "工具重试 \(formatPercent(retryRate)) (\(toolRetries)/\(toolReqs))",
+                                            systemImage: "arrow.triangle.2.circlepath",
+                                            tint: retryTint(retryRate)
+                                        )
+                                    } else {
+                                        CapPill(text: "无工具调用", tint: .secondary)
+                                    }
+                                    Spacer()
+                                }
+                                HStack(spacing: 10) {
+                                    Text("成功 \(row.success) / 失败 \(row.failed)")
+                                    if let minMs = row.minMs, let maxMs = row.maxMs {
+                                        Text("最快 \(formatDurationMs(minMs)) · 最慢 \(formatDurationMs(maxMs))")
+                                    }
+                                    if let lastMs = row.lastMs {
+                                        Text("最近 \(formatDurationMs(lastMs))")
+                                    }
+                                }
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                            }
+                            .padding(.vertical, 9)
+                            if row.id != rows.last?.id { Divider() }
+                        }
+                    }
+
+                    if let last = stats.last {
+                        Divider().padding(.top, 8)
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack {
+                                Text("最近一次请求 · 代理传参").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                Spacer()
+                                Text("\(last.model) · \(last.ok ? "成功" : "失败") · \(formatDurationMs(last.ms))")
+                                    .font(.caption).foregroundStyle(last.ok ? .green : .red).monospacedDigit()
+                            }
+                            HStack(spacing: 12) {
+                                Text("思考：\(last.thinking ?? "默认")/\(last.reasoningEffort ?? "默认")")
+                                Text("窗口：\(last.contextWindow.map(formatTokenShort) ?? "默认")")
+                                Text("输出：\(last.maxOutputTokens.map(formatTokenShort) ?? "默认")")
+                                if let t = last.tools, t > 0 {
+                                    Text("工具：\(t)（重试 \(last.retries ?? 0)）")
+                                }
+                            }
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 10)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 4)
+            }
+            .background(Color(nsColor: .controlBackgroundColor))
+            Divider()
+            HStack {
+                let sinceText = formatIsoShort(stats.since).map { "统计自 \($0) 起持久化累计（重启不丢失）" } ?? "持久化累计统计（重启不丢失）"
+                Text(sinceText).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Text("本次启动 \(Date(timeIntervalSince1970: stats.started / 1000).formatted(date: .omitted, time: .shortened))")
+                    .font(.caption).foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 8)
+        }
+    }
+}
+
 struct PreferencesView: View {
     @ObservedObject var store: PanelStore
     private var profile: Binding<Profile> {
@@ -493,28 +804,6 @@ struct PreferencesView: View {
             }
         }.formStyle(.grouped)
     }
-    private func metrics(_ stats: Metrics) -> some View {
-        Form {
-            Section("本次启动以来") {
-                LabeledContent("启动时间",value:Date(timeIntervalSince1970:stats.started/1000).formatted())
-                LabeledContent("处理中",value:String(stats.active))
-                LabeledContent("排队中",value:String(stats.waiting))
-                LabeledContent("成功 / 失败",value:"\(stats.success) / \(stats.failed)")
-            }
-            if let last = stats.last {
-                Section("最近完成的请求 · 代理传参") {
-                    LabeledContent(last.model,value:"\(last.ok ? "成功" : "失败") · \(last.ms) ms")
-                    LabeledContent("思考模式 / 强度",value:"\(last.thinking ?? "默认") / \(last.reasoningEffort ?? "默认")")
-                    LabeledContent("思考预算",value:last.thinkingBudget.map(String.init) ?? "默认")
-                    LabeledContent("上下文窗口",value:last.contextWindow.map(String.init) ?? "默认")
-                    LabeledContent("最大输出",value:last.maxOutputTokens.map(String.init) ?? "默认")
-                }
-                Section("按模型统计 · 成功 / 失败") {
-                    ForEach(stats.models) { row in LabeledContent(row.id,value:"\(row.success) / \(row.failed)") }
-                }
-            } else { Text("暂无已完成的模型请求").foregroundStyle(.secondary) }
-        }.formStyle(.grouped)
-    }
     var body: some View {
         VStack(spacing:0) {
             Picker("",selection:$store.tab) {
@@ -535,7 +824,7 @@ struct PreferencesView: View {
                         Button("保存") { store.save() }.keyboardShortcut(.defaultAction).disabled(store.draft == info.config)
                     }.padding(14).disabled(store.saving)
                 } else if store.tab == 2 { ModelList(store:store,info:info) }
-                else { metrics(info.stats) }
+                else { ModelStatsView(store:store,info:info) }
             } else { Spacer(); ProgressView(); Spacer() }
         }.frame(width:610,height:min(768, (NSScreen.main?.visibleFrame.height ?? 840) - 60)).background(Color(nsColor:.windowBackgroundColor))
     }

@@ -8,6 +8,7 @@ const {contextOptions,clientThinking,applyInferenceOptions}=require('./inference
 const { outputPolicy } = require('./output-policy');
 const { MODELS } = require('./models');
 const { acceptsImages } = require('./images');
+const { createModelStats } = require('./model-stats');
 
 const defaults = () => ({defaultModel:'auto', concurrency:2, timeout:300, profiles:{}});
 function check(ok, message) {
@@ -79,9 +80,35 @@ function resolveOptions(config,model,body) {
   return resolveRequest(config,MODELS.find(m=>m.id===model) ?? {id:model},body).opts;
 }
 
-function preferences(file) {
+function preferences(file, { statsFile = null, seedLogFile = null } = {}) {
   let config = file && fs.existsSync(file) ? validate(JSON.parse(fs.readFileSync(file,'utf8'))) : defaults();
-  const stats = {started:Date.now(), active:0, waiting:0, success:0, failed:0, models:[]};
+  const modelStats = createModelStats({ file: statsFile, seedLogFile });
+  const initialSnap = modelStats.snapshot();
+  const stats = {
+    started: Date.now(),
+    since: initialSnap.since,
+    updatedAt: initialSnap.updatedAt,
+    active: 0,
+    waiting: 0,
+    success: 0,
+    failed: 0,
+    totals: initialSnap.totals,
+    models: initialSnap.models,
+  };
+  function syncStats() {
+    const snap = modelStats.snapshot();
+    stats.since = snap.since;
+    stats.updatedAt = snap.updatedAt;
+    stats.totals = snap.totals;
+    stats.models = snap.models;
+  }
+  function resetStats() {
+    modelStats.reset();
+    stats.success = 0;
+    stats.failed = 0;
+    delete stats.last;
+    syncStats();
+  }
   function save(data) {
     const next = validate(data);
     if (next.defaultModel !== config.defaultModel) check(MODELS.some(m=>m.id===next.defaultModel),'请重新选择可用模型');
@@ -103,17 +130,28 @@ function preferences(file) {
       stats[bucket]++;
       const model = res.locals.model;
       if (!model) return;
-      let row = stats.models.find(m=>m.id===model);
-      if (!row) {
-        row={id:model,success:0,failed:0};
-        stats.models.push(row);
-      }
-      row[bucket]++;
-      stats.last = {model,ms:Date.now()-start,ok,...res.locals.options};
+      const ms = Math.max(0, Date.now() - start);
+      const obs = res.locals.obs || {};
+      modelStats.record({
+        model,
+        ok,
+        ms,
+        tools: obs.tools || 0,
+        retries: obs.retries || 0,
+      });
+      syncStats();
+      stats.last = {
+        model,
+        ms,
+        ok,
+        tools: obs.tools || 0,
+        retries: obs.retries || 0,
+        ...res.locals.options,
+      };
     });
     next();
   }
-  const api = {get config(){return config;},stats,save,track};
+  const api = {get config(){return config;},stats,save,track,resetStats};
   return api;
 }
 
@@ -128,6 +166,7 @@ function connectMenu(child,prefs,prober=null) {
     try {
       const message = JSON.parse(line);
       if (message.save) { prefs.save(message.save); saved=true; }
+      if (message.resetStats && typeof prefs.resetStats === 'function') { prefs.resetStats(); }
       if (message.probeModels && prober) {
         prober.check({ force: message.force === true, ignoreSchedule: true, background: true }).catch(() => {});
       }
