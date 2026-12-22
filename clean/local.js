@@ -10,7 +10,7 @@ const { bearer, loadKey } = require('./access');
 const cli = require('./qodercn-cli');
 const { MODELS } = require('./models');
 const { validateChatRequest, createChatCompletion } = require('./app');
-const { normalizeOpenAiTools, parseToolCallOutput } = require('./tool-parser');
+const { normalizeOpenAiTools, parseToolCallOutput, isUnfulfilledToolPromise } = require('./tool-parser');
 const { AppError, openAiError } = require('./errors');
 const { modelInfo } = require('./model-info');
 const { splitImages } = require('./images');
@@ -300,20 +300,28 @@ function localApp(key, runner = cli, prefs = preferences(), prober = null) {
       }
       let parsedOutput = !limited && tools.length ? parseToolCallOutput(content) : null;
       let problem = check(parsedOutput);
-      if (!limited && (problem || (forced && parsedOutput?.type !== 'tool_calls')) && !controller.signal.aborted) {
+      const promisedWithoutTool = !limited && !problem && !forced && !forbidTools &&
+        tools.length > 0 && parsedOutput?.type === 'text' && isUnfulfilledToolPromise(content);
+      if (!limited && (problem || promisedWithoutTool || (forced && parsedOutput?.type !== 'tool_calls')) && !controller.signal.aborted) {
         obs.retries++;
         const echoed = parsedOutput?.reason === 'echoed_protocol';
         const fenced = parsedOutput?.reason === 'fenced_tool_block';
-        const softRetry = echoed || fenced;
-        console.warn('[qoder-next] tool output retry', { model, reason: parsedOutput?.reason || problem || 'missing_function', forced });
-        const retryPrompt = echoed
-          ? 'Do not repeat [Tool Protocol] or tool definitions. Either reply to the user directly in plain text, or output only {"tool_calls":[{"name":"FUNCTION_NAME","arguments":{}}]}.'
-          : fenced
-            ? 'Do not output fenced tool blocks like ```terminal. To invoke tools, output only {"tool_calls":[{"name":"FUNCTION_NAME","arguments":{}}]}, or reply in plain text if no tool call is needed.'
-            : 'The previous response failed JSON validation. Generate the raw JSON now.';
+        const softRetry = echoed || fenced || promisedWithoutTool;
+        const retryReason = promisedWithoutTool
+          ? 'unfulfilled_tool_promise'
+          : (parsedOutput?.reason || problem || 'missing_function');
+        console.warn('[qoder-next] tool output retry', { model, reason: retryReason, forced });
+        const retryPrompt = promisedWithoutTool
+          ? '你刚才只回复了一句准备去查/处理的过渡语，没有输出任何工具调用 JSON（原生工具通道已关闭）。如果确实需要调用工具，现在立刻只输出合法 JSON：{"tool_calls":[{"name":"FUNCTION_NAME","arguments":{}}]}，不要附加任何开场白或说明文字；如果不需要调用工具，请直接给出完整最终答复。'
+          : echoed
+            ? 'Do not repeat [Tool Protocol] or tool definitions. Either reply to the user directly in plain text, or output only {"tool_calls":[{"name":"FUNCTION_NAME","arguments":{}}]}.'
+            : fenced
+              ? 'Do not output fenced tool blocks like ```terminal. To invoke tools, output only {"tool_calls":[{"name":"FUNCTION_NAME","arguments":{}}]}, or reply in plain text if no tool call is needed.'
+              : 'The previous response failed JSON validation. Generate the raw JSON now.';
         const retry = await generate({...request, messages:[
           ...(softRetry && !forced ? [] : [{role:'system',content:contract}]),
           ...messages,
+          ...(promisedWithoutTool ? [{role:'assistant',content}] : []),
           {role:'user',content:retryPrompt}
         ]});
         content = retry;

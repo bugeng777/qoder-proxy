@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   buildToolSystemPrompt,
+  isUnfulfilledToolPromise,
   parseToolCallOutput,
   generateCallId,
   formatToolResultForPrompt,
@@ -363,4 +364,43 @@ test('Qwen XML, GLM arg_key, MiniMax, Anthropic function_calls, and spaced DSML 
     prefixText: '',
     toolCalls: [{ name: 'terminal', arguments: { command: 'pwd' } }],
   });
+});
+
+test('parseToolCallOutput recovers missing closing brace between parallel Kimi tool_calls', () => {
+  const broken = '{"tool_calls":[{"name":"web_search","arguments":{"query":"iPad Pro 妙控键盘"},{"name":"web_search","arguments":{"query":"Magic Keyboard keycap"}}]}';
+  assert.deepEqual(parseToolCallOutput(broken), {
+    type: 'tool_calls',
+    prefixText: '',
+    toolCalls: [
+      { name: 'web_search', arguments: { query: 'iPad Pro 妙控键盘' } },
+      { name: 'web_search', arguments: { query: 'Magic Keyboard keycap' } },
+    ],
+  });
+});
+
+test('isUnfulfilledToolPromise catches narration-only lookup promises without false positives', () => {
+  const positives = [
+    '我查一下 11 英寸和 12.9 英寸分别的重量，以及妙控键盘本身的重量。',
+    '我专门按“2020 年 iPad Pro 一代妙控键盘”来找，排除 MacBook 和新款键盘教程，重点看拆键帽方向和卡扣风险。',
+    '我会把“日常能不能用”和“2 Pro / 3 Pro 刷入差异”分开核实，重点看项目当前支持矩阵，不只看演示视频。',
+    '我先搜索第一代 iPad 妙控键盘的键帽拆装教程，并核对它与你说的“iPad Pro 1代”是否匹配。',
+    'Let me search for the official Magic Keyboard keycap replacement guide.',
+    "I'll check the latest firmware release notes now.",
+  ];
+  for (const s of positives) {
+    assert.equal(isUnfulfilledToolPromise(s), true, `Expected true for: ${s}`);
+  }
+
+  const negatives = [
+    '对，搜全名最稳。看来不是美区没上架，而是简称或关键词没匹配到，找到就好。',
+    '我查了一下，没有专为 iPad mini 7 设计的官方妙控键盘。',
+    '要不要我帮你查一下 11 英寸的重量？',
+    '已经帮你查到了，合计约 1.07kg。',
+    '找到了，参考这个视频：https://youtube.com/watch?v=abc',
+    '没有找到相关官方教程。',
+    '好的，没问题。',
+  ];
+  for (const s of negatives) {
+    assert.equal(isUnfulfilledToolPromise(s), false, `Expected false for: ${s}`);
+  }
 });

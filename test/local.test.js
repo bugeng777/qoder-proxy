@@ -287,3 +287,25 @@ test('MCP dotted/colon tool names, stop sequences, image whitespace, and ratio u
   const imgRes = await post({ model: 'auto', messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: wrappedPng } }] }] });
   assert.equal(imgRes.status, 200);
 });
+
+test('narration-only tool promise triggers automatic soft retry and returns tool_calls', async t => {
+  let calls = 0;
+  const post = await client(t, {
+    runQoderCnCli: async req => {
+      calls++;
+      if (calls === 1) return '我查一下 11 英寸和 12.9 英寸分别的重量，以及妙控键盘本身的重量。';
+      assert.ok(req.messages.some(m => m.role === 'assistant' && m.content.includes('我查一下')));
+      return JSON.stringify({ tool_calls: [{ name: 'web_search', arguments: { query: 'iPad Pro 2020 Magic Keyboard weight' } }] });
+    },
+  });
+
+  const res = await post({
+    messages: [{ role: 'user', content: 'iPad Pro 2020 加妙控键盘多重' }],
+    tools: [{ type: 'function', function: { name: 'web_search', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } }],
+  });
+  assert.equal(res.status, 200);
+  assert.equal(calls, 2);
+  const body = await res.json();
+  assert.equal(body.choices[0].finish_reason, 'tool_calls');
+  assert.equal(body.choices[0].message.tool_calls[0].function.name, 'web_search');
+});
