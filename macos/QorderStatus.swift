@@ -4,24 +4,19 @@ import AppKit
 final class ProxyStatus: NSObject, NSApplicationDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let status = NSMenuItem(title: "Qoder Proxy", action: nil, keyEquivalent: "")
+    private let cliInfoItem = NSMenuItem(title: "Qoder CLI · 检测中", action: nil, keyEquivalent: "")
     private let base = "http://127.0.0.1:8317/v1"
     private let panel = PanelStore()
     private let parent = getppid()
     private let label = "local.qorder.openapi"
     private var changingService = false
-    private var pending = false
     private var healthy: Bool?
-    private lazy var session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 2
-        config.timeoutIntervalForResource = 3
-        config.connectionProxyDictionary = [:]
-        return URLSession(configuration: config)
-    }()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = NSMenu()
         menu.addItem(status)
+        cliInfoItem.isEnabled = false
+        menu.addItem(cliInfoItem)
         menu.addItem(.separator())
         let address = menu.addItem(withTitle: base, action: #selector(copyAddress), keyEquivalent: "")
         address.target = self
@@ -43,18 +38,22 @@ final class ProxyStatus: NSObject, NSApplicationDelegate {
         add("重启代理", "arrow.clockwise", #selector(restartProxy))
         add("关闭代理", "power", #selector(stopProxy))
         item.menu = menu
-        render(nil)
-        check()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-            guard let button = self.item.button, let window = button.window else {
-                NSLog("Menu bar button unavailable")
-                return
+
+        // Event-driven status pushed over parent stdio pipe (0 HTTP polling, 0 idle timers).
+        render(parent > 1 ? true : nil)
+        panel.onSnapshotUpdate = { [weak self] snap in
+            guard let self else { return }
+            if self.healthy != true { self.render(true) }
+            if let cli = snap.cliStatus {
+                let authText = cli.logged_in == true
+                    ? "已登录" + (cli.user_type.map { " (\($0))" } ?? "")
+                    : (cli.logged_in == false ? "未登录" : "就绪")
+                let verText = cli.version.map { "CLI \($0)" } ?? "Qoder CLI"
+                let updText = (cli.update_available == true && cli.latest_version != nil)
+                    ? " · 可升 \(cli.latest_version!)"
+                    : ""
+                self.cliInfoItem.title = "\(verText) · \(authText)\(updText)"
             }
-            NSLog("Menu bar frame=%@ visible=%d image=%d", NSStringFromRect(window.frame),
-                  window.isVisible ? 1 : 0, button.image == nil ? 0 : 1)
-        }
-        Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.check() }
         }
         panel.onHermesSetupResult = { [weak self] result in
             self?.report(result.ok ? "Hermes 接入完成" : "Hermes 接入失败", info: result.message)
@@ -123,24 +122,9 @@ final class ProxyStatus: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func check() {
-        guard parent > 1, getppid() == parent else { NSApp.terminate(nil); return }
-        guard !pending else { return }
-        pending = true
-        let url = URL(string: "http://127.0.0.1:8317/health")!
-        session.dataTask(with: url) { data, response, _ in
-            let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Bool]
-            let ok = (response as? HTTPURLResponse)?.statusCode == 200 && json?["ok"] == true
-            DispatchQueue.main.async {
-                self.pending = false
-                if self.healthy != ok { self.render(ok) }
-            }
-        }.resume()
-    }
-
     private func render(_ ok: Bool?) {
         healthy = ok
-        let title = "Qoder Proxy · " + (ok == nil ? "检查中" : ok == true ? "运行中" : "连接异常")
+        let title = "Qoder Proxy · " + (ok == nil ? "检查中" : ok == true ? "运行中 (Native)" : "连接异常")
         let symbol = ok == nil ? "q.circle" : ok == true ? "q.circle.fill" : "exclamationmark.triangle.fill"
         status.title = title
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
@@ -148,7 +132,6 @@ final class ProxyStatus: NSObject, NSApplicationDelegate {
         item.button?.image = image
         item.button?.title = image == nil ? "Q" : ""
         item.button?.toolTip = title
-        NSLog("%@ visible=%d window=%d", title, item.isVisible ? 1 : 0, item.button?.window?.windowNumber ?? -1)
     }
 }
 

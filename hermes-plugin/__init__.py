@@ -6,9 +6,11 @@
   numbered selection via Hermes's official ``post_gateway_admission`` hook
   backed by ``POST /v1/qoder/chat-command`` on Qoder Proxy.
 - Injects verified ``max_tokens``, ``extra_body.context_window``, and optional
-  ``extra_body.thinking`` via Hermes's official ``llm_request`` middleware.
+  ``extra_body.thinking`` / ``extra_body.reasoning_effort`` via Hermes's official
+  ``llm_request`` middleware.
 - Applies proxy-hosted declarative output sanitizers via ``transform_llm_output``.
-- Provides ``/qoder-sync`` and ``/qoder-model`` slash commands.
+- Provides ``/qoder-sync``, ``/qoder-model``, and ``/qoder-status`` slash commands,
+  plus ``qoder_list_models``, ``qoder_switch_model``, and ``qoder_status`` tools.
 """
 
 from __future__ import annotations
@@ -61,7 +63,11 @@ def _read_model_cfg() -> dict[str, Any]:
             from hermes_cli.config import load_config_readonly
             cfg = load_config_readonly() or {}
         except Exception:
-            cfg = {}
+            try:
+                import yaml
+                cfg = yaml.safe_load(_config_path().read_text(encoding="utf-8")) or {}
+            except Exception:
+                cfg = {}
     m = cfg.get("model")
     return dict(m) if isinstance(m, dict) else {}
 
@@ -273,6 +279,11 @@ def _persist_applied_model(apply_data: dict[str, Any], base_url: str) -> None:
             mcfg["qoder_thinking"] = thinking
         else:
             mcfg.pop("qoder_thinking", None)
+        effort = apply_data.get("qoder_reasoning_effort")
+        if effort in ("none", "low", "medium", "high", "xhigh", "max", "ultracode"):
+            mcfg["qoder_reasoning_effort"] = effort
+        else:
+            mcfg.pop("qoder_reasoning_effort", None)
         atomic_config_replace(cfg_path, cfg)
 
     # Clear any stale persisted per-session model_override in sessions.json so every platform switches cleanly.
@@ -412,6 +423,12 @@ def _llm_request_middleware(
             extra_body["thinking"] = True
             changed = True
 
+    if is_default_model and "reasoning_effort" not in extra_body and "reasoning_effort" not in updated:
+        effort = model_cfg.get("qoder_reasoning_effort")
+        if effort in ("none", "low", "medium", "high", "xhigh", "max", "ultracode"):
+            extra_body["reasoning_effort"] = effort
+            changed = True
+
     if extra_body:
         updated["extra_body"] = extra_body
 
@@ -455,6 +472,115 @@ def _handle_sync_command(_raw_args: str = "") -> str:
             f"• 自动同步周期：每 `{st['interval_seconds'] // 60}` 分钟（1 小时）"
         )
     return f"❌ 同步 Qoder Proxy 兼容规则失败：{info}"
+
+
+def _proxy_json_request(
+    path: str,
+    *,
+    method: str = "GET",
+    body: Optional[dict[str, Any]] = None,
+    timeout: float = 8.0,
+) -> dict[str, Any]:
+    model_cfg = _read_model_cfg()
+    base_url = _resolve_base_url(model_cfg)
+    if not _is_qoder_url(base_url):
+        raise RuntimeError("当前未指向本地 Qoder Proxy（127.0.0.1:8317）")
+    api_key = _resolve_api_key(model_cfg)
+    if not api_key:
+        raise RuntimeError("缺少 Qoder Proxy API Key")
+    url = (base_url[:-3] + path) if path.startswith("/health") else (base_url + path)
+    headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
+    data = None
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = json.loads(resp.read().decode("utf-8"))
+    return raw if isinstance(raw, dict) else {}
+
+
+def _collect_qoder_status(*, check_update: bool = False, action: str = "status") -> dict[str, Any]:
+    mcfg = _read_model_cfg()
+    compat_st = _STORE.status_summary()
+    if action == "update_cli":
+        upd = _proxy_json_request("/qoder/cli-update", method="POST", body={}, timeout=120.0)
+        return {
+            "ok": bool(upd.get("ok")),
+            "action": "update_cli",
+            "update_result": upd,
+            "current_model": mcfg.get("default") or "",
+        }
+    health = {}
+    with contextlib.suppress(Exception):
+        health = _proxy_json_request("/health", timeout=3.0)
+    qs = "?check_update=true" if check_update else ""
+    cli_st = _proxy_json_request(f"/qoder/cli-status{qs}", timeout=15.0 if check_update else 6.0)
+    stats = _proxy_json_request("/qoder/stats", timeout=5.0)
+    probe = _proxy_json_request("/qoder/probe", timeout=5.0)
+    return {
+        "ok": True,
+        "health": health,
+        "current": {
+            "model": mcfg.get("default") or "",
+            "context_length": mcfg.get("context_length"),
+            "max_tokens": mcfg.get("max_tokens"),
+            "supports_vision": mcfg.get("supports_vision"),
+            "thinking": mcfg.get("qoder_thinking") or "default",
+            "reasoning_effort": mcfg.get("qoder_reasoning_effort") or "auto",
+        },
+        "compat_sync": compat_st,
+        "cli": cli_st,
+        "probe": probe,
+        "stats": stats,
+    }
+
+
+def _handle_qoder_status_command(raw_args: str = "") -> str:
+    arg = (raw_args or "").strip().lower()
+    action = "update_cli" if arg in ("upgrade", "update-cli", "升级", "更新cli") else "status"
+    check_upd = arg in ("update", "check", "检查更新") or action == "update_cli"
+    try:
+        data = _collect_qoder_status(check_update=check_upd, action=action)
+    except Exception as exc:
+        return f"❌ 获取 Qoder Proxy 状态失败：{exc}"
+    if action == "update_cli":
+        res = data.get("update_result") or {}
+        if res.get("ok"):
+            return (
+                f"✅ Qoder CLI 升级检查完成：`{res.get('previous_version') or '?'}` → `{res.get('current_version') or '?'}`\n"
+                f"• {'已升级并自动触发能力重测' if res.get('changed') else '当前已是最新版本'}"
+            )
+        return f"❌ Qoder CLI 升级失败：{res.get('error') or res}"
+    cur = data.get("current") or {}
+    cli = data.get("cli") or {}
+    stats = data.get("stats") or {}
+    totals = stats.get("totals") or {}
+    probe = data.get("probe") or {}
+    auth_txt = "已登录" if cli.get("logged_in") else ("未登录" if cli.get("logged_in") is False else "未知")
+    upd_txt = (
+        f"可升级 → `{cli.get('latest_version')}`（发 `/qoder-status upgrade` 一键升级）"
+        if cli.get("update_available")
+        else ("已是最新" if cli.get("update_checked_at") else "发 `/qoder-status check` 检查更新")
+    )
+    lines = [
+        "📊 **Qoder Proxy 运行状态**",
+        f"• 当前模型：`{cur.get('model') or '未设置'}`（窗口 `{cur.get('context_length') or '默认'}` · 输出 `{cur.get('max_tokens') or '默认'}` · 思考 `{cur.get('thinking')}` · 强度 `{cur.get('reasoning_effort')}`）",
+        f"• Qoder CLI：`{cli.get('version') or '未知'}` · {auth_txt} · {upd_txt}",
+        f"• 自动重测：状态 `{probe.get('status') or 'idle'}` · 已探测版本 `{probe.get('probed_cli_version') or '-'}`",
+        f"• 请求统计：累计 `{totals.get('total', 0)}` 次 · 成功率 `{totals.get('successRate') if totals.get('successRate') is not None else 100}%` · 均耗时 `{totals.get('avgMs') or 0} ms` · 累计积分 `{round(float(totals.get('totalCredits') or 0.0), 2)}`",
+    ]
+    top_models = list(stats.get("models") or [])[:5]
+    if top_models:
+        lines.append("• 常用模型排行：")
+        for m in top_models:
+            cr = m.get("totalCredits")
+            cr_txt = f" · 积分 {round(float(cr), 2)}" if isinstance(cr, (int, float)) and cr > 0 else ""
+            sr_val = m.get("successRate") if m.get("successRate") is not None else 100
+            lines.append(
+                f"  - `{m.get('id')}`：{m.get('total', 0)} 次 · 成功 {sr_val}% · 均 {m.get('avgMs') or 0} ms{cr_txt}"
+            )
+    return "\n".join(lines)
 
 
 def _handle_qoder_model_command(raw_args: str = "", session_key: str = "slash") -> str:
@@ -528,8 +654,39 @@ _QODER_SWITCH_MODEL_SCHEMA: dict[str, Any] = {
                 "enum": ["auto", "enabled", "disabled"],
                 "description": "Optional thinking mode override for thinking-controllable models ('auto', 'enabled', or 'disabled').",
             },
+            "reasoning_effort": {
+                "type": "string",
+                "enum": ["auto", "none", "low", "medium", "high", "xhigh", "max", "ultracode"],
+                "description": "Optional Qoder CLI reasoning effort level ('auto', 'none', 'low', 'medium', 'high', 'xhigh', 'max', or 'ultracode').",
+            },
         },
         "required": ["model"],
+    },
+}
+
+_QODER_STATUS_SCHEMA: dict[str, Any] = {
+    "name": "qoder_status",
+    "description": (
+        "Inspect local Qoder Proxy (127.0.0.1:8317) health, Qoder CLI version & auth status, "
+        "CLI update availability (or trigger a CLI update), daily capability probe status, and "
+        "per-model speed, success rate, retry rate, and credit consumption statistics."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "check_update": {
+                "type": "boolean",
+                "description": "Set true to run a live Qoder CLI version update check (`qodercli update --check`).",
+                "default": False,
+            },
+            "action": {
+                "type": "string",
+                "enum": ["status", "update_cli"],
+                "description": "Use 'status' (default) to inspect health/stats/CLI status, or 'update_cli' when the user explicitly asks to upgrade Qoder CLI.",
+                "default": "status",
+            },
+        },
+        "required": [],
     },
 }
 
@@ -601,6 +758,7 @@ def _tool_qoder_list_models(args: dict[str, Any], **_kw: Any) -> str:
             "max_tokens": mcfg.get("max_tokens"),
             "supports_vision": mcfg.get("supports_vision"),
             "thinking": mcfg.get("qoder_thinking") or "default",
+            "reasoning_effort": mcfg.get("qoder_reasoning_effort") or "auto",
         },
         "filter_applied": fkey,
         "filters": bundle.get("filters") or [],
@@ -622,10 +780,13 @@ def _tool_qoder_switch_model(args: dict[str, Any], **_kw: Any) -> str:
         parts.append("1m" if ctx >= 1_000_000 else f"{ctx}")
     out = (args or {}).get("max_output_tokens")
     if isinstance(out, int) and out > 0:
-        parts.append(f"出{out}")
+        parts.append(f"out={out}")
     thinking = str((args or {}).get("thinking") or "").strip().lower()
     if thinking in ("enabled", "disabled", "auto"):
         parts.append(f"thinking={thinking}")
+    effort = str((args or {}).get("reasoning_effort") or "").strip().lower()
+    if effort in ("auto", "none", "low", "medium", "high", "xhigh", "max", "ultracode"):
+        parts.append(f"effort={effort}")
 
     cmd = " ".join(parts)
     try:
@@ -672,13 +833,28 @@ def register(ctx: Any) -> None:
         description=_QODER_SWITCH_MODEL_SCHEMA["description"],
         emoji="🔄",
     )
+    ctx.register_tool(
+        name="qoder_status",
+        toolset="qoder",
+        schema=_QODER_STATUS_SCHEMA,
+        handler=lambda args, **_kw: json.dumps(
+            _collect_qoder_status(
+                check_update=bool((args or {}).get("check_update")),
+                action=str((args or {}).get("action") or "status"),
+            ),
+            ensure_ascii=False,
+        ),
+        check_fn=_qoder_tools_available,
+        description=_QODER_STATUS_SCHEMA["description"],
+        emoji="📊",
+    )
     skill_path = Path(__file__).parent / "skills" / "model-switcher" / "SKILL.md"
     if skill_path.is_file():
         with contextlib.suppress(Exception):
             ctx.register_skill(
                 "model-switcher",
                 path=skill_path,
-                description="View, filter, recommend, or switch local Qoder Proxy models and verified limits (vision / 1M / 384K / thinking / routes) using native tools instead of shell commands.",
+                description="View, filter, recommend, or switch local Qoder Proxy models, reasoning effort, CLI status, and speed/credit statistics using native tools instead of shell commands.",
             )
     ctx.register_command(
         "qoder-sync",
@@ -689,5 +865,11 @@ def register(ctx: Any) -> None:
         "qoder-model",
         handler=_handle_qoder_model_command,
         description="打开 Qoder Proxy 19 模型筛选选单或直接切换模型",
-        args_hint="[模型名|筛选词] [200k|1m] [思考开|思考关]",
+        args_hint="[模型名|筛选词] [200k|1m] [思考开|思考关] [effort=high]",
+    )
+    ctx.register_command(
+        "qoder-status",
+        handler=_handle_qoder_status_command,
+        description="查看 Qoder Proxy 运行状态、Qoder CLI 版本/登录/更新及分模型耗时与积分统计",
+        args_hint="[check|upgrade]",
     )

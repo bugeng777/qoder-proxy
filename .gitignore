@@ -10,3 +10,6 @@ usage.json
 .qoder/
 .DS_Store
 *.app/
+/rust/target/
+__pycache__/
+*.py[cod]

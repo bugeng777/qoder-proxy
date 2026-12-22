@@ -1,6 +1,7 @@
 'use strict';
 const {createHash}=require('node:crypto');
 const { acceptsImages } = require('./images');
+const { REASONING_EFFORTS } = require('./models');
 const {contextOptions,DEFAULT_BUDGET}=require('./inference-options');
 const { outputPolicy } = require('./output-policy');
 
@@ -33,9 +34,9 @@ function modelInfo(model, config) {
     context_window_options:windows,
     max_context_tokens:windows?.at(-1) ?? null,
     max_completion_tokens:policy.maximum,
-    supported_endpoints:['/v1/chat/completions','/v1/responses'],
+    supported_endpoints:['/v1/chat/completions','/v1/responses','/v1/messages'],
     supported_parameters:['context_window','max_tokens','max_completion_tokens','max_output_tokens',
-      'thinking','thinking_budget','reasoning_effort','stream','tools','tool_choice','response_format','stop'],
+      'thinking','thinking_budget','reasoning_effort','max_retries','stream','tools','tool_choice','response_format','stop'],
     output_policy:{
       max_request_tokens:policy.maximum,guaranteed_output_tokens:null,
       inherited_output_at_200k:narrow,
@@ -45,6 +46,7 @@ function modelInfo(model, config) {
       chat_truncation_finish_reason:'length',responses_truncation_status:'incomplete'
     },
     thinking_modes:['auto','adaptive','enabled','disabled'],
+    reasoning_effort_options:REASONING_EFFORTS,
     default_enabled_thinking_budget:DEFAULT_BUDGET,
     max_output_tokens:policy.maximum,
     expected_request_max_tokens:policy.expected,

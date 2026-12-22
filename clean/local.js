@@ -21,6 +21,7 @@ const { validators, compileSchema } = require('./validate-tools');
 const { loadCapabilities } = require('./capabilities');
 const { buildCompatBundle, createChatCommandController } = require('./compat-bundle');
 const { createAutoProber } = require('./auto-probe');
+const { createCliStatusController } = require('./cli-status');
 
 function invalid(message) {
   throw new AppError(400, 'invalid_request', message, 'invalid_request_error');
@@ -119,6 +120,7 @@ function chatWriter(res, model) {
   send({ role: 'assistant' });
   return {
     delta: content => send({ content }),
+    reasoning: reasoning_content => send({ reasoning_content }),
     finish({ message, finish_reason }, usage) {
       if (message.tool_calls) {
         send({ tool_calls: message.tool_calls.map((call, index) => ({ ...call, index })) });
@@ -130,7 +132,7 @@ function chatWriter(res, model) {
   };
 }
 
-function localApp(key, runner = cli, prefs = preferences(), prober = null) {
+function localApp(key, runner = cli, prefs = preferences(), prober = null, cliStatus = null) {
   if (!key) throw new Error('API key required');
   const app = express();
   app.disable('x-powered-by');
@@ -183,6 +185,18 @@ function localApp(key, runner = cli, prefs = preferences(), prober = null) {
     const code = outcome.started ? 202 : 200;
     return res.status(code).set('Cache-Control', 'no-store').json(outcome);
   });
+  app.get('/v1/qoder/cli-status', async (req, res) => {
+    const ctrl = cliStatus || createCliStatusController();
+    const checkUpdate = req.query.check_update === '1' || req.query.check_update === 'true';
+    const force = req.query.refresh === '1' || req.query.refresh === 'true';
+    const info = await ctrl.fetchStatus({ checkUpdate, force });
+    return res.set('Cache-Control', 'no-store').json(info);
+  });
+  app.post('/v1/qoder/cli-update', async (_, res) => {
+    const ctrl = cliStatus || createCliStatusController();
+    const result = await ctrl.runUpdate();
+    return res.status(result.ok ? 200 : 502).set('Cache-Control', 'no-store').json(result);
+  });
   app.post('/v1/qoder/chat-command', express.json({ limit: '64kb' }), (req, res) => {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const outcome = chatCommands.handle(body, MODELS.map(describe));
@@ -199,12 +213,14 @@ function localApp(key, runner = cli, prefs = preferences(), prober = null) {
       if (!res.writableEnded) controller.abort();
     });
     const responses = req.path === '/v1/responses';
+    let cleanupAttachments = () => {};
     try {
       const body = req.body;
       if(!body || Array.isArray(body) || typeof body!=='object') invalid('Expected a JSON object.');
       if(body.n!=null && body.n!==1) invalid('Only n=1 is supported.');
       if(body.tools!=null && (!Array.isArray(body.tools) || body.tools.some(t=>!t || (t.type && t.type!=='function')))) invalid('Only function tools are supported.');
       if(body.stream!=null && typeof body.stream!=='boolean') invalid('Invalid stream flag.');
+      if(body.max_retries!=null && (!Number.isSafeInteger(body.max_retries) || body.max_retries < 0 || body.max_retries > 5)) invalid('max_retries must be an integer between 0 and 5.');
       const structuredFormat = parseResponseFormat(body, responses);
       const stopSequences = parseStopSequences(body.stop);
       if (responses) body.messages = responsesInput(body);
@@ -212,7 +228,9 @@ function localApp(key, runner = cli, prefs = preferences(), prober = null) {
       const route = MODELS.find(m => m.id.toLowerCase() === String(body.model || prefs.config.defaultModel).toLowerCase());
       const model = route?.id;
       if (!model) invalid('Unknown model. See /v1/models.');
-      const { messages, images } = splitImages(body.messages, model, route);
+      const split = splitImages(body.messages, model, route);
+      const { messages, images, attachments = [] } = split;
+      if (typeof split.cleanupAttachments === 'function') cleanupAttachments = split.cleanupAttachments;
       if (images.length && prefs.config.profiles[model]?.images === false) invalid('Image input disabled for this model.');
       const claudeCode = /^claude-cli\//i.test(req.get('user-agent') || '') &&
         !!req.get('x-claude-code-session-id') && !responses;
@@ -251,20 +269,44 @@ function localApp(key, runner = cli, prefs = preferences(), prober = null) {
       }
       let usage;
       let ratioUsage;
+      let credits;
+      const thinkingParts = [];
       function onUsage(raw) {
         if (!raw) return;
-        const prompt_tokens = (raw.input_tokens || 0) + (raw.cache_read_input_tokens || 0) + (raw.cache_creation_input_tokens || 0);
+        if (typeof raw.total_credits === 'number' && Number.isFinite(raw.total_credits) && raw.total_credits >= 0) {
+          credits = raw.total_credits;
+          obs.credits = credits;
+        }
+        const cached_tokens = raw.cache_read_input_tokens || 0;
+        const prompt_tokens = (raw.input_tokens || 0) + cached_tokens + (raw.cache_creation_input_tokens || 0);
         const completion_tokens = raw.output_tokens || 0;
         const total_tokens = prompt_tokens + completion_tokens;
         if (total_tokens > 0) {
-          usage = { prompt_tokens, completion_tokens, total_tokens };
+          usage = {
+            prompt_tokens,
+            completion_tokens,
+            total_tokens,
+            ...(cached_tokens > 0 ? { prompt_tokens_details: { cached_tokens } } : {}),
+          };
           ratioUsage = undefined;
         } else if (typeof raw.context_usage_ratio === 'number' && raw.context_usage_ratio > 0) {
           ratioUsage = raw.context_usage_ratio;
         }
       }
       let limited = false;
-      const request = { onLimit:()=>{limited=true;}, onUsage, images, messages, model, outputPreference:output.preference, tools, signal: controller.signal, ...opts };
+      const request = {
+        onLimit:()=>{limited=true;},
+        onUsage,
+        images,
+        attachments,
+        messages,
+        model,
+        maxRetries: body.max_retries,
+        outputPreference:output.preference,
+        tools,
+        signal: controller.signal,
+        ...opts
+      };
       // Keep the HTTP status mutable until the first real delta or validated result.
       let writer;
       function startWriter() {
@@ -281,10 +323,14 @@ function localApp(key, runner = cli, prefs = preferences(), prober = null) {
       }
       // Buffer function-enabled, structured-output, stop-sequence, and tool_choice=none answers until validated.
       const direct = body.stream && !tools.length && !forbidTools && !structuredFormat && !stopSequences.length;
+      const onThinking = chunk => {
+        thinkingParts.push(chunk);
+        if (direct && !responses) startWriter().reasoning?.(chunk);
+      };
       // Qoder accepts inline images only with stream-json input and output.
       const generate = options => direct || images.length || output.preference
-        ? runner.runQoderCnCliStream({...options, onDelta: direct ? text => startWriter().delta(text) : () => {}})
-        : runner.runQoderCnCli(options);
+        ? runner.runQoderCnCliStream({...options, onThinking, onDelta: direct ? text => startWriter().delta(text) : () => {}})
+        : runner.runQoderCnCli({...options, onThinking});
       let content = await generate(request);
       if (!limited && forbidTools && !controller.signal.aborted) {
         const leaked = parseToolCallOutput(content);
@@ -296,6 +342,8 @@ function localApp(key, runner = cli, prefs = preferences(), prober = null) {
             {role:'user',content:'Tools are disabled for this turn. Reply directly in plain text without any DSML, XML, or JSON tool calls.'}
           ]});
           usage = undefined;
+          credits = undefined;
+          thinkingParts.length = 0;
         }
       }
       let parsedOutput = !limited && tools.length ? parseToolCallOutput(content) : null;
@@ -331,6 +379,8 @@ function localApp(key, runner = cli, prefs = preferences(), prober = null) {
         if (softRetry && !forced && parsedOutput?.type === 'invalid') problem = 'invalid_tool_output';
         // A retry can consume additional tokens not reflected in the final CLI result.
         usage = undefined;
+        credits = undefined;
+        thinkingParts.length = 0;
       }
       if (problem) {
         console.warn('[qoder-next] tool output failed after retry', { model, reason: problem, forced });
@@ -354,6 +404,8 @@ function localApp(key, runner = cli, prefs = preferences(), prober = null) {
           validJson = limited ? null : validateStructuredOutput(retry, structuredFormat);
           usage = undefined;
           ratioUsage = undefined;
+          credits = undefined;
+          thinkingParts.length = 0;
         }
         if (validJson == null && !limited) {
           throw new AppError(502, 'invalid_structured_output', 'Model returned invalid structured JSON after one retry.');
@@ -371,7 +423,11 @@ function localApp(key, runner = cli, prefs = preferences(), prober = null) {
       } else if (usage) {
         if (!res.headersSent) res.set('X-Qoder-Usage-Source', 'exact');
       }
-      const result = createChatCompletion({model,content,parsedOutput});
+      if (typeof credits === 'number' && !res.headersSent) {
+        res.set('X-Qoder-Credits', String(Math.round(credits * 1000000) / 1000000));
+      }
+      const reasoningContent = thinkingParts.length ? thinkingParts.join('') : null;
+      const result = createChatCompletion({model,content,parsedOutput,reasoningContent});
       if (limited) result.choices[0].finish_reason = 'length';
       result.usage = usage;
       obs.finish = result.choices[0].finish_reason;
@@ -382,6 +438,7 @@ function localApp(key, runner = cli, prefs = preferences(), prober = null) {
       startWriter();
       stopKeepalive();
       const answer = result.choices[0];
+      if (!direct && !responses && reasoningContent) writer.reasoning?.(reasoningContent);
       if (!direct && answer.message.content) writer.delta(answer.message.content);
       writer.finish(answer, responses || body.stream_options?.include_usage ? usage : undefined);
     } catch (err) {
@@ -391,6 +448,8 @@ function localApp(key, runner = cli, prefs = preferences(), prober = null) {
       if (!res.headersSent) return next(err);
       const error = {type:'error',code:err.code || 'upstream_error', message:'Qoder request failed.'};
       res.end((responses ? 'event: error\n' : '')+'data: '+JSON.stringify(responses ? error : {error})+'\n\n');
+    } finally {
+      cleanupAttachments();
     }
   });
   app.use((err,req,res,next) => openAiError(res,err instanceof AppError ? err :
@@ -482,16 +541,20 @@ if (require.main === module) {
   const prober = createAutoProber({
     stateDir,
     cliCommand: process.env.CLI_COMMAND,
-    onCapabilitiesUpdated: () => update(),
+    onCapabilitiesUpdated: () => update().then(() => prefs.notifyMenu?.()),
+  });
+  const cliStatus = createCliStatusController({
+    cliCommand: process.env.CLI_COMMAND,
+    onVersionChanged: () => prober.check({ ignoreSchedule: true, background: true }),
   });
   const startServer = () => {
-    const server = localApp(key, cli, prefs, prober).listen(8317,'127.0.0.1', () => {
+    const server = localApp(key, cli, prefs, prober, cliStatus).listen(8317,'127.0.0.1', () => {
       console.log('Listening on loopback 8317');
       prober.startScheduler();
       if (process.platform !== 'darwin') return;
       const helper = path.join(stateDir, 'QorderStatus.app/Contents/MacOS/QorderStatus');
       const icon = spawn(helper, [], {stdio: ['pipe', 'pipe', 'inherit']});
-      connectMenu(icon, prefs, prober);
+      connectMenu(icon, prefs, prober, cliStatus);
       icon.on('error', err => console.warn('Menu bar helper unavailable:', err.code));
       server.once('close', () => {
         prober.stopScheduler();

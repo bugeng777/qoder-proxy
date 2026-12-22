@@ -285,7 +285,9 @@ function buildCliArgs({
   thinkingBudget,
   contextWindow,
   maxOutputTokens,
+  maxRetries,
   attachmentPath,
+  extraAttachments = [],
   appendSystemPrompt,
   systemPrompt,
   settingSources,
@@ -309,6 +311,14 @@ function buildCliArgs({
 
   if (attachmentPath) {
     args.push('--attachment', attachmentPath);
+  }
+  if (Array.isArray(extraAttachments)) {
+    for (const file of extraAttachments) {
+      if (typeof file === 'string' && file) args.push('--attachment', file);
+    }
+  }
+  if (Number.isSafeInteger(maxRetries) && maxRetries >= 0 && maxRetries <= 5) {
+    args.push('--max-model-request-retries', String(maxRetries));
   }
 
   if (systemPrompt) {
@@ -466,6 +476,7 @@ function prepareCliPrompts(messages, tools, backend) {
 
 function runQoderCnCli({
   messages,
+  attachments = [],
   model,
   tools,
   reasoningEffort,
@@ -473,10 +484,12 @@ function runQoderCnCli({
   thinkingBudget,
   contextWindow,
   maxOutputTokens,
+  maxRetries,
   outputPreference,
   timeoutMs = Number(process.env.QODERCN_TIMEOUT_MS || DEFAULT_TIMEOUT_MS),
   signal,
   onUsage,
+  onThinking,
   rootDir = process.cwd(),
 }) {
   const backend = getCliBackend();
@@ -506,7 +519,9 @@ function runQoderCnCli({
     thinking, thinkingBudget,
     contextWindow: windowSize,
     maxOutputTokens: outputPreference ? undefined : outputTokens,
+    maxRetries,
     attachmentPath,
+    extraAttachments: attachments,
     systemPrompt: backend.name === 'global' ? (appendSystemPrompt || 'Follow the user instructions directly.') : undefined,
     appendSystemPrompt: backend.name === 'global' ? undefined : (appendSystemPrompt || undefined),
     settingSources: backend.name === 'global' ? 'user' : undefined,
@@ -601,7 +616,17 @@ function runQoderCnCli({
 
       try {
         const stdout = Buffer.concat(stdoutChunks).toString('utf8');
-        if (onUsage) onUsage(parseMaybeJsonLines(stdout).at(-1)?.usage);
+        const parsedLines = parseMaybeJsonLines(stdout);
+        const last = parsedLines.at(-1);
+        if (onUsage && last) {
+          onUsage(last.usage ? { ...last.usage, ...(typeof last.total_credits === 'number' ? { total_credits: last.total_credits } : {}) } : undefined);
+        }
+        if (onThinking) {
+          for (const rec of parsedLines) {
+            const th = extractThinkingDelta(rec);
+            if (th) onThinking(th);
+          }
+        }
         finish(resolve, extractAssistantContent(stdout));
       } catch (error) {
         finish(reject, error);
@@ -636,9 +661,21 @@ function extractStreamDelta(record) {
   return null;
 }
 
-function streamRecords(onDelta, onUsage, onLimit) {
+function extractThinkingDelta(record) {
+  if (!record || typeof record !== 'object') return null;
+  if (record.type === 'assistant' && record.message && Array.isArray(record.message.content)) {
+    const parts = record.message.content
+      .filter((b) => b && b.type === 'thinking' && typeof b.thinking === 'string' && b.thinking)
+      .map((b) => b.thinking);
+    if (parts.length) return parts.join('');
+  }
+  return null;
+}
+
+function streamRecords(onDelta, onUsage, onLimit, onThinking = null) {
   let pending = '';
   let partialText = false;
+  let partialThinking = false;
   function flush() {
     if (pending) onDelta(pending);
     pending = '';
@@ -646,7 +683,12 @@ function streamRecords(onDelta, onUsage, onLimit) {
   function read(line) {
     let record;
     try { record = JSON.parse(line); } catch { return; }
-    if (record?.type === 'result') onUsage?.(record.usage);
+    if (record?.type === 'result') {
+      const u = record.usage
+        ? { ...record.usage, ...(typeof record.total_credits === 'number' ? { total_credits: record.total_credits } : {}) }
+        : (typeof record.total_credits === 'number' ? { total_credits: record.total_credits } : undefined);
+      onUsage?.(u);
+    }
     if (onLimit && record?.type === 'result' && record.stop_reason === 'max_tokens') {
       pending = '';
       onLimit();
@@ -655,13 +697,27 @@ function streamRecords(onDelta, onUsage, onLimit) {
     if (record?.is_error) throw resultError(record, pending.trim() === sizeDiagnostic);
     if (record?.type === 'stream_event') {
       const event = record.event;
-      if (event?.type === 'message_start') partialText = false;
+      if (event?.type === 'message_start') {
+        partialText = false;
+        partialThinking = false;
+      }
+      if (event?.type === 'content_block_delta' && event.delta?.type === 'thinking_delta' &&
+          typeof event.delta.thinking === 'string' && event.delta.thinking) {
+        partialThinking = true;
+        onThinking?.(event.delta.thinking);
+        return;
+      }
       if (event?.type === 'content_block_delta' && event.delta?.type === 'text_delta' &&
           typeof event.delta.text === 'string' && event.delta.text) {
         partialText = true;
         onDelta(event.delta.text);
       }
       return;
+    }
+    if (onThinking && record?.type === 'assistant') {
+      const th = extractThinkingDelta(record);
+      if (th && !partialThinking) onThinking(th);
+      if (th) partialThinking = false;
     }
     // The CLI repeats the completed text in an assistant record.
     if (partialText && record?.type === 'assistant' && extractStreamDelta(record)) {
@@ -681,6 +737,7 @@ function streamRecords(onDelta, onUsage, onLimit) {
 function runQoderCnCliStream({
   messages,
   images = [],
+  attachments = [],
   model,
   tools,
   reasoningEffort,
@@ -688,10 +745,12 @@ function runQoderCnCliStream({
   thinkingBudget,
   contextWindow,
   maxOutputTokens,
+  maxRetries,
   outputPreference,
   timeoutMs = Number(process.env.QODERCN_TIMEOUT_MS || DEFAULT_TIMEOUT_MS),
   signal,
   onUsage,
+  onThinking,
   rootDir = process.cwd(),
   onLimit,
   onDelta,
@@ -723,7 +782,9 @@ function runQoderCnCliStream({
     thinking, thinkingBudget,
     contextWindow: windowSize,
     maxOutputTokens: outputPreference ? undefined : outputTokens,
+    maxRetries,
     attachmentPath,
+    extraAttachments: attachments,
     systemPrompt: backend.name === 'global' ? (appendSystemPrompt || 'Follow the user instructions directly.') : undefined,
     appendSystemPrompt: backend.name === 'global' ? undefined : (appendSystemPrompt || undefined),
     settingSources: backend.name === 'global' ? 'user' : undefined,
@@ -752,7 +813,7 @@ function runQoderCnCliStream({
       if (extendedStream && !settled && !timedOut) timer.refresh();
       fullTextParts.push(delta);
       onDelta(delta);
-    }, onUsage, onLimit && (() => { limited = true; onLimit(); }));
+    }, onUsage, onLimit && (() => { limited = true; onLimit(); }), onThinking);
 
     const child = spawnQoder(spawnSpec.command, finalArgs, {
       cwd: rootDir,

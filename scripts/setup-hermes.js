@@ -332,6 +332,7 @@ function installPluginFiles(hermesHome) {
   const files = [
     'plugin.yaml',
     '__init__.py',
+    'README.md',
     path.join('skills', 'model-switcher', 'SKILL.md'),
   ];
   for (const rel of files) {

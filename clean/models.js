@@ -16,7 +16,8 @@ const MODELS = [
 ];
 
 const DEFAULT_MODEL_ID = 'qoder-cn';
-const EFFORT_SUFFIX_RE = /^(.*)-effort-(low|medium|high|max)$/;
+const REASONING_EFFORTS = Object.freeze(['auto', 'none', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode']);
+const EFFORT_SUFFIX_RE = /^(.*)-effort-(auto|none|low|medium|high|xhigh|max|ultracode)$/;
 
 function getModel(modelId) {
   return MODELS.find((model) => model.id === modelId);
@@ -43,6 +44,7 @@ function resolveModelRoute(modelId) {
 module.exports = {
   DEFAULT_MODEL_ID,
   MODELS,
+  REASONING_EFFORTS,
   getModel,
   resolveCliModel,
   resolveModelRoute,

@@ -91,7 +91,7 @@ function extractRequestOptions(body) {
   };
 }
 
-function createChatCompletion({ model, content, parsedOutput }) {
+function createChatCompletion({ model, content, parsedOutput, reasoningContent = null }) {
   // If the CLI output was parsed as tool calls, return OpenAI tool_calls format
   if (parsedOutput && parsedOutput.type === 'tool_calls') {
     return {
@@ -105,6 +105,7 @@ function createChatCompletion({ model, content, parsedOutput }) {
           message: {
             role: 'assistant',
             content: parsedOutput.prefixText || null,
+            ...(reasoningContent ? { reasoning_content: reasoningContent } : {}),
             tool_calls: parsedOutput.toolCalls.map((call) => ({
               id: generateCallId('call_'),
               type: 'function',
@@ -138,6 +139,7 @@ function createChatCompletion({ model, content, parsedOutput }) {
         message: {
           role: 'assistant',
           content,
+          ...(reasoningContent ? { reasoning_content: reasoningContent } : {}),
         },
         finish_reason: 'stop',
       },

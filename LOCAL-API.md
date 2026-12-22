@@ -1,10 +1,10 @@
-# Qoder 本地 OpenAI 接口
+# Qoder 本地 OpenAI / Anthropic 接口（Rust 原生引擎）
 
-此目录的 scripts/local-api.sh 使用独立入口 clean/local.js。原有 npm start 入口和配置 API 也使用同一把密钥，仅监听本机。访问旧版网页时按提示粘贴密钥。排队和 Responses 功能请使用 8317 入口。
+此目录的 `scripts/local-api.sh` 默认编译并启动原生单线程 Rust 守护进程 `rust/ -> ~/.local/state/qorder-local/qorder-proxyd`（当未安装 Rust 或指定 `QODER_BACKEND_ENGINE=node` 时自动回退至 `clean/local.js`）。原有 `npm start` 入口和配置 API 也使用同一把密钥，仅监听本机。排队、Responses、Anthropic Messages 与管理端点统一由 8317 入口提供。
 
-- Base URL 为 `http://127.0.0.1:8317/v1`，默认模型由菜单栏配置，初始值为 `auto`。模型列表在启动后从国际版 qodercli 加载，每小时刷新。
-- 运行 `./scripts/local-api.sh copy-key` 将随机生成的密钥复制到剪贴板。密钥位于用户目录 ~/.local/state/qorder-local/api-key，权限为 600。请求头使用 `Authorization: Bearer <密钥>`。
-- 在当前 macOS 登录会话内使用 launchctl 运行，退出登录后需重新启动。请在能执行 node 的终端中运行以下命令。
+- Base URL 为 `http://127.0.0.1:8317/v1`（Anthropic `ANTHROPIC_BASE_URL` 为 `http://127.0.0.1:8317`），默认模型由菜单栏配置，初始值为 `auto`。模型列表在启动后从国际版 `qodercli` 加载，每小时刷新。
+- 运行 `./scripts/local-api.sh copy-key` 将随机生成的密钥复制到剪贴板。密钥位于用户目录 `~/.local/state/qorder-local/api-key`，权限为 600。请求头支持 `Authorization: Bearer <密钥>` 或 `x-api-key: <密钥>`。
+- 在当前 macOS 登录会话内使用 launchctl 运行，退出登录后需重新启动：
 
 ```bash
 ./scripts/local-api.sh status
@@ -12,7 +12,14 @@
 ./scripts/local-api.sh start
 ```
 
-支持 GET /v1/models、POST /v1/chat/completions 和 POST /v1/responses。支持文本、图片与客户端函数调用。每次发送完整历史，不支持 previous_response_id、托管工具。带工具的请求先缓冲文本再解析，函数参数由客户端校验和执行。CLI 返回全零用量时省略 usage。默认并发数为 2，可在菜单栏调整，最多等待 8 个请求。默认超时为每个 CLI 进程 300 秒。
+支持 `GET /v1/models`、`POST /v1/chat/completions`、`POST /v1/responses`、`POST /v1/messages`、`POST /v1/messages/count_tokens`，以及 Qoder 扩展管理接口：
+- `GET /v1/qoder/compat`（带 ETag / 304 的模型能力与兼容规则包）
+- `POST /v1/qoder/chat-command`（零 Token 对话内模型筛选与切换）
+- `GET /v1/qoder/stats` / `POST /v1/qoder/stats/reset`（分模型耗时、成功率、工具重试率与积分统计）
+- `GET /v1/qoder/probe` / `POST /v1/qoder/probe`（每日 CLI 版本变化自动能力重测）
+- `GET /v1/qoder/cli-status` / `POST /v1/qoder/cli-update`（隐私脱敏的 CLI 登录/版本/更新状态与一键升级）
+
+支持文本、内联图片（PNG/JPEG/WebP）、内联文件附件（`type: "file" | "input_file" | "document"` base64 自动挂载 `--attachment`）、实时思考块流式输出（OpenAI `reasoning_content` / Anthropic `thinking_delta`）、全量 8 档 `reasoning_effort`（`auto..ultracode`）、`max_retries`（`0..5`）、精确积分响应头 `X-Qoder-Credits` 与 `cached_tokens` 用量统计。384K 扩展输出采用 `~/.local/state/qorder-local/output-profiles/<key>-<limit>` 持久化温暖配置目录，避免每次请求冷解包运行时目录。默认并发数为 2，可在菜单栏调整。默认超时为每个 CLI 进程 300 秒。
 
 ```bash
 curl -sS http://127.0.0.1:8317/v1/chat/completions \

@@ -31,6 +31,10 @@ function atomicWriteJson(filePath, data) {
   }
 }
 
+function round4(value) {
+  return Math.round(value * 10000) / 10000;
+}
+
 function emptyModelBucket() {
   return {
     success: 0,
@@ -42,6 +46,8 @@ function emptyModelBucket() {
     tool_requests: 0,
     tool_retries: 0,
     total_retries: 0,
+    total_credits: 0,
+    last_credits: null,
     last_ms: null,
     last_ok: null,
     last_at: null,
@@ -64,6 +70,12 @@ function sanitizeBucket(raw) {
   if (Number.isSafeInteger(raw.tool_requests) && raw.tool_requests >= 0) b.tool_requests = raw.tool_requests;
   if (Number.isSafeInteger(raw.tool_retries) && raw.tool_retries >= 0) b.tool_retries = raw.tool_retries;
   if (Number.isSafeInteger(raw.total_retries) && raw.total_retries >= 0) b.total_retries = raw.total_retries;
+  if (typeof raw.total_credits === 'number' && Number.isFinite(raw.total_credits) && raw.total_credits >= 0) {
+    b.total_credits = raw.total_credits;
+  }
+  if (typeof raw.last_credits === 'number' && Number.isFinite(raw.last_credits) && raw.last_credits >= 0) {
+    b.last_credits = raw.last_credits;
+  }
   if (Number.isSafeInteger(raw.last_ms) && raw.last_ms >= 0) b.last_ms = raw.last_ms;
   if (typeof raw.last_ok === 'boolean') b.last_ok = raw.last_ok;
   if (typeof raw.last_at === 'string' && raw.last_at.trim()) b.last_at = raw.last_at;
@@ -94,6 +106,9 @@ function summarizeBucket(id, b) {
     toolRetries: b.tool_retries,
     totalRetries: b.total_retries,
     toolRetryRate,
+    totalCredits: round4(b.total_credits || 0),
+    avgCredits: total > 0 && b.total_credits > 0 ? round4(b.total_credits / total) : null,
+    lastCredits: b.last_credits != null ? round4(b.last_credits) : null,
   };
 }
 
@@ -147,7 +162,7 @@ function createModelStats({ file = null, seedLogFile = null, nowFn = () => Date.
     }
   }
 
-  function applyRecord({ model, ok, ms, tools = 0, retries = 0, at = null }) {
+  function applyRecord({ model, ok, ms, tools = 0, retries = 0, credits = null, at = null }) {
     if (!model || typeof model !== 'string') return;
     const elapsed = Number.isFinite(ms) && ms >= 0 ? Math.round(ms) : 0;
     const toolCount = Number.isSafeInteger(tools) && tools > 0 ? tools : 0;
@@ -173,6 +188,10 @@ function createModelStats({ file = null, seedLogFile = null, nowFn = () => Date.
       if (retryCount > 0) b.tool_retries += 1;
     }
     if (retryCount > 0) b.total_retries += retryCount;
+    if (typeof credits === 'number' && Number.isFinite(credits) && credits >= 0) {
+      b.total_credits = (b.total_credits || 0) + credits;
+      b.last_credits = credits;
+    }
 
     b.last_ms = elapsed;
     b.last_ok = Boolean(ok);
@@ -239,6 +258,7 @@ function createModelStats({ file = null, seedLogFile = null, nowFn = () => Date.
     let totalMs = 0;
     let toolRequests = 0;
     let toolRetries = 0;
+    let totalCredits = 0;
     for (const [id, b] of Object.entries(store.models)) {
       void id;
       const count = b.success + b.failed;
@@ -248,6 +268,7 @@ function createModelStats({ file = null, seedLogFile = null, nowFn = () => Date.
       totalMs += b.total_ms;
       toolRequests += b.tool_requests;
       toolRetries += b.tool_retries;
+      totalCredits += b.total_credits || 0;
     }
 
     return {
@@ -262,6 +283,7 @@ function createModelStats({ file = null, seedLogFile = null, nowFn = () => Date.
         toolRequests,
         toolRetries,
         toolRetryRate: toolRequests > 0 ? round1((toolRetries / toolRequests) * 100) : null,
+        totalCredits: round4(totalCredits),
       },
       models: rows,
     };

@@ -6,7 +6,7 @@ const { AppError } = require('./errors');
 const { extractRequestOptions } = require('./app');
 const {contextOptions,clientThinking,applyInferenceOptions}=require('./inference-options');
 const { outputPolicy } = require('./output-policy');
-const { MODELS } = require('./models');
+const { MODELS, REASONING_EFFORTS } = require('./models');
 const { acceptsImages } = require('./images');
 const { createModelStats } = require('./model-stats');
 
@@ -23,7 +23,7 @@ function tokens(o) {
     if (o[k] != null) number(o[k], 2147483647, title);
   }
   if (o.thinking != null) check(['enabled','disabled','auto','adaptive'].includes(o.thinking),'无效的思考模式');
-  if (o.reasoningEffort != null) check(['low','medium','high','max'].includes(o.reasoningEffort),'无效的思考强度');
+  if (o.reasoningEffort != null) check(REASONING_EFFORTS.includes(o.reasoningEffort),'无效的思考强度');
   if (o.thinkingBudget != null) {
     check(!o.thinking || o.thinking === 'enabled','固定预算仅适用于开启思考');
     if (o.maxOutputTokens) check(o.thinkingBudget < o.maxOutputTokens,'思考预算必须小于最大输出');
@@ -138,6 +138,7 @@ function preferences(file, { statsFile = null, seedLogFile = null } = {}) {
         ms,
         tools: obs.tools || 0,
         retries: obs.retries || 0,
+        credits: obs.credits ?? null,
       });
       syncStats();
       stats.last = {
@@ -146,6 +147,7 @@ function preferences(file, { statsFile = null, seedLogFile = null } = {}) {
         ok,
         tools: obs.tools || 0,
         retries: obs.retries || 0,
+        ...(typeof obs.credits === 'number' ? { credits: obs.credits } : {}),
         ...res.locals.options,
       };
     });
@@ -156,35 +158,10 @@ function preferences(file, { statsFile = null, seedLogFile = null } = {}) {
 }
 
 // Only the menu bar child has this pipe. No settings or stats HTTP endpoint.
-function connectMenu(child,prefs,prober=null) {
+function connectMenu(child,prefs,prober=null,cliStatus=null) {
   child.stdin.on('error',()=>{});
   const lines = createInterface({input:child.stdout});
-  lines.on('line',line=>{
-    let error;
-    let saved = false;
-    let hermesResult;
-    try {
-      const message = JSON.parse(line);
-      if (message.save) { prefs.save(message.save); saved=true; }
-      if (message.resetStats && typeof prefs.resetStats === 'function') { prefs.resetStats(); }
-      if (message.probeModels && prober) {
-        prober.check({ force: message.force === true, ignoreSchedule: true, background: true }).catch(() => {});
-      }
-      if (message.setupHermes) {
-        const { setupHermes } = require('../scripts/setup-hermes');
-        const info = setupHermes();
-        hermesResult = {
-          ok: true,
-          message: `已注入插件到 ${info.pluginDir}\n当前模型：${info.model}（上下文 ${info.contextLength.toLocaleString('en-US')} / 输出 ${info.maxTokens.toLocaleString('en-US')}）\n兼容规则将每 1 小时自动同步，重启 Hermes 网关后生效。`,
-        };
-      }
-    } catch(e) {
-      if (line.includes('setupHermes')) {
-        hermesResult = { ok: false, message: `注入 Hermes 失败：${e.message || '请检查配置文件'}` };
-      } else {
-        error = e instanceof AppError ? e.message : '设置保存失败，请检查配置文件';
-      }
-    }
+  async function writeSnapshot(extra = {}) {
     const models = MODELS.map(m => {
       const cap = m.capabilities;
       return {
@@ -203,7 +180,45 @@ function connectMenu(child,prefs,prober=null) {
       };
     });
     const probe = prober ? prober.getStatus() : null;
-    if (child.stdin.writable) child.stdin.write(JSON.stringify({models,config:prefs.config,stats:prefs.stats,probe,error,saved,hermesResult})+'\n');
+    const cli = cliStatus ? await cliStatus.fetchStatus().catch(() => null) : null;
+    if (child.stdin.writable) {
+      child.stdin.write(JSON.stringify({models,config:prefs.config,stats:prefs.stats,probe,cliStatus:cli,...extra})+'\n');
+    }
+  }
+  prefs.notifyMenu = () => { writeSnapshot({ saved: false }).catch(() => {}); };
+  lines.on('line',async line=>{
+    let error;
+    let saved = false;
+    let hermesResult;
+    try {
+      const message = JSON.parse(line);
+      if (message.save) { prefs.save(message.save); saved=true; }
+      if (message.resetStats && typeof prefs.resetStats === 'function') { prefs.resetStats(); }
+      if (message.probeModels && prober) {
+        prober.check({ force: message.force === true, ignoreSchedule: true, background: true }).catch(() => {});
+      }
+      if (message.checkCliUpdate && cliStatus) {
+        await cliStatus.fetchStatus({ checkUpdate: true, force: true }).catch(() => {});
+      }
+      if (message.updateCli && cliStatus) {
+        cliStatus.runUpdate().then(() => writeSnapshot({ saved: false })).catch(() => {});
+      }
+      if (message.setupHermes) {
+        const { setupHermes } = require('../scripts/setup-hermes');
+        const info = setupHermes();
+        hermesResult = {
+          ok: true,
+          message: `已注入插件到 ${info.pluginDir}\n当前模型：${info.model}（上下文 ${info.contextLength.toLocaleString('en-US')} / 输出 ${info.maxTokens.toLocaleString('en-US')}）\n兼容规则将每 1 小时自动同步，重启 Hermes 网关后生效。`,
+        };
+      }
+    } catch(e) {
+      if (line.includes('setupHermes')) {
+        hermesResult = { ok: false, message: `注入 Hermes 失败：${e.message || '请检查配置文件'}` };
+      } else {
+        error = e instanceof AppError ? e.message : '设置保存失败，请检查配置文件';
+      }
+    }
+    await writeSnapshot({ error, saved, hermesResult });
   });
 }
 module.exports = {preferences,resolveOptions,resolveRequest,connectMenu};

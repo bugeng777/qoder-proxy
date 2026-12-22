@@ -4,11 +4,11 @@ Zero-invasion plugin that connects Hermes Agent to local Qoder Proxy (`http://12
 
 ## Features
 
-- **Intent-Driven Skill + Native Tools (`qoder-proxy:model-switcher`)**: Registers a built-in Hermes Skill and two approval-free tools (`qoder_list_models`, `qoder_switch_model`) so the agent naturally understands arbitrary requests like *"给我看看支持 384K 输出且能看图的模型"* or *"省点额度换个经济点的模型"* without running shell commands.
+- **Intent-Driven Skill + Native Tools (`qoder-proxy:model-switcher`)**: Registers a built-in Hermes Skill and three approval-free tools (`qoder_list_models`, `qoder_switch_model`, `qoder_status`) so the agent naturally understands arbitrary requests like *"给我看看支持 384K 输出且能看图的模型"*, *"切到 Qwen4-Max 并开启 high 思考强度"*, or *"看看哪个模型最快、顺便检查 Qoder CLI 更新"* without running shell commands.
 - **Hourly Compatibility Sync (`GET /v1/qoder/compat`)**: Automatically syncs verified model capabilities, 6 filter tabs, and declarative output sanitizers every 1 hour (`ETag` / `304 Not Modified` + local cache).
 - **Fast Shortcut Commands (`POST /v1/qoder/chat-command`)**: Explicit terse commands (`切换模型 Qwen4-Max`, `/qoder-model`, numbered replies) still execute instantly with zero LLM tokens.
-- **Automatic Per-Model Limits (`llm_request` middleware)**: Injects each model's verified `max_tokens`, `extra_body.context_window`, and optional `extra_body.thinking` on every turn (Gateway, CLI, Subagents, Cron).
-- **Slash Commands**: `/qoder-sync` (force immediate refresh) and `/qoder-model` (open 19-model menu or switch directly).
+- **Automatic Per-Model Limits (`llm_request` middleware)**: Injects each model's verified `max_tokens`, `extra_body.context_window`, optional `extra_body.thinking`, and 8-level `extra_body.reasoning_effort` (`auto..ultracode`) on every turn (Gateway, CLI, Subagents, Cron).
+- **Slash Commands**: `/qoder-sync` (force immediate refresh), `/qoder-model` (open 19-model menu or switch directly), and `/qoder-status [check|upgrade]` (view health, CLI version/update, and per-model latency/credits).
 
 ## Install Into Any Fresh Hermes Agent
 

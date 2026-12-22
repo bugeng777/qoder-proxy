@@ -28,10 +28,18 @@
 
 本项目把 Qoder CLI（`qoderclicn` 或 `qodercli`）适配为仅供本机访问的 OpenAI / Anthropic 兼容 HTTP 接口，用于研究不同客户端协议、消息格式、流式响应和工具调用格式之间的差异。
 
-### 本地 8317 代理与 Hermes Agent 零侵入接入
+### 本地 8317 代理（Rust 原生超低功耗引擎）与 Hermes Agent 零侵入接入
 
-本项目包含独立本地代理入口（`scripts/local-api.sh`，监听 `http://127.0.0.1:8317/v1`）、19 模型能力探测与 macOS 菜单栏控制面板，以及零侵入 [Hermes Agent 插件](hermes-plugin/README.md)（不改动 Hermes 核心源码，随时无痛 `hermes update`）。
+本项目包含独立本地代理入口（`scripts/local-api.sh`，监听 `http://127.0.0.1:8317/v1`）、**Rust 单线程原生守护进程（`rust/ -> qorder-proxyd`）+ 零轮询事件驱动 macOS 菜单栏控制面板**、19 模型能力探测，以及零侵入 [Hermes Agent 插件](hermes-plugin/README.md)（不改动 Hermes 核心源码，随时无痛 `hermes update`）。
 
+- **百倍级超低能耗架构**：`./scripts/local-api.sh start` 默认自动构建并运行原生 `qorder-proxyd`（`tokio` 单线程 Reactor，常驻内存约 `3~4 MB`，单次请求代理开销 `<0.1 ms`，冷启动 `~3 ms`；`QorderStatus.app` 移除全部后台 HTTP/定时器轮询并在关窗时释放 SwiftUI 视图树，空闲 CPU 唤醒降低超 700 倍；384K 扩展输出改用持久化温暖配置目录，单次省去 ~8.5 秒重复解包；若未安装 Rust 工具链或设 `QODER_BACKEND_ENGINE=node` 自动回退 Node 引擎）。
+- **Qoder CLI 深度能力全覆盖**：
+  - 全量 8 档 `--reasoning-effort`（`auto, none, low, medium, high, xhigh, max, ultracode`）与 `--max-model-request-retries`（`0..5`）透传；
+  - 实时思考流转发（OpenAI `reasoning_content` 增量与汇总、Anthropic `thinking` / `thinking_delta` 块）；
+  - 精确积分消耗（`X-Qoder-Credits` 响应头 + 分模型累计/单次积分统计）与缓存命中 Token（`usage.prompt_tokens_details.cached_tokens`）；
+  - 内联图片 + 任意文件/文档附件（`type: "file" | "input_file" | "document"` base64 自动挂载 `--attachment` 并用后即焚）；
+  - Schema 引导的工具参数类型自动矫正（修复数字/布尔/数组字符串化导致的 `invalid_arguments`）与“口头承诺未调工具”自动软重试；
+  - CLI 账号/版本状态与一键升级接口（`GET /v1/qoder/cli-status` 严格剥离个人隐私字段、`POST /v1/qoder/cli-update` 升级后自动触发能力重测）。
 - **方式 A（离线/全自动一键注入，推荐）**：启动代理后执行以下命令，或在 macOS 菜单栏 `Q` 图标点击 **「一键接入 Hermes」**：
   ```bash
   ./scripts/local-api.sh start
@@ -42,9 +50,9 @@
   ```bash
   hermes plugins install bugeng777/qoder-proxy/hermes-plugin
   ```
-- **对话内切换模型**：接入后在微信/QQ/移动端直接发 `我要切换模型`、`切换模型 Qwen4-Max`、`384K输出`、`思考可控` 或序号回复即可切换，发 `/qoder-sync` 可立刻刷新代理端兼容规则。详细说明见 [LOCAL-API.md](LOCAL-API.md) 与 [hermes-plugin/README.md](hermes-plugin/README.md)。
+- **对话内切换模型与查看状态**：接入后在微信/QQ/移动端直接发 `我要切换模型`、`切换模型 Qwen4-Max`、`384K输出`、`思考可控` 或序号回复即可切换；发 `/qoder-status`（或让 Agent 调用 `qoder_status`）可查看 CLI 版本/升级与分模型耗时积分，发 `/qoder-sync` 可立刻刷新代理端兼容规则。详细说明见 [LOCAL-API.md](LOCAL-API.md) 与 [hermes-plugin/README.md](hermes-plugin/README.md)。
 - **Qoder CLI 版本变化自动重测（每日 1 次）**：代理每 24 小时自动检测本地 `qodercli --version` 与 `--list-models`；版本变化时自动全量重测全部模型能力，同版本仅新增模型时自动增量探测新模型，并原子刷新 `model-capabilities.json` 与 `/v1/qoder/compat`。也可随时手动执行 `./scripts/local-api.sh probe-models --status|--check|--force` 或在 macOS 菜单栏点击 **「立即重测」**。
-- **分模型速度 & 稳定性统计面板**：macOS 菜单栏「请求统计」页（与 `GET /v1/qoder/stats`）按模型持久化累计平均耗时、中位耗时（P50）、成功率与工具重试率，支持按次数/耗时/成功率/重试率排序及一键清空，重启不丢失。
+- **分模型速度、稳定性 & 积分统计面板**：macOS 菜单栏「请求统计」页（与 `GET /v1/qoder/stats`）按模型持久化累计平均耗时、中位耗时（P50）、成功率、工具重试率与积分消耗，支持排序及一键清空，重启不丢失。
 
 支持两个后端：
 

@@ -144,6 +144,14 @@ function parseOptionToken(tok) {
   if (!t) return null;
   if (Object.hasOwn(THINK_TOKEN_MAP, t)) return ['thinking', THINK_TOKEN_MAP[t]];
   if (Object.hasOwn(CTX_TOKEN_MAP, t)) return ['context', CTX_TOKEN_MAP[t]];
+  for (const ep of ['effort=', 'reasoning_effort=', '思考强度=', '强度=']) {
+    if (t.startsWith(ep)) {
+      const ef = t.slice(ep.length);
+      if (['auto', 'none', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode'].includes(ef)) {
+        return ['reasoningEffort', ef];
+      }
+    }
+  }
   for (const prefix of ['最大输出', '输出', '出', 'max=', 'out=']) {
     if (t.startsWith(prefix)) {
       const rest = t.slice(prefix.length);
@@ -255,7 +263,10 @@ function resolveSettings(info, opts = {}) {
     if (canThinkCtrl) thinking = opts.thinking;
     else warnings.push(`\`${info.id}\` 不支持手动开关思考，已保持默认`);
   }
-  return { chosenCtx, chosenOut, thinking, warnings, maxCtx, maxOut, winOpts, outOpts };
+  const reasoningEffort = opts.reasoningEffort && opts.reasoningEffort !== 'auto'
+    ? opts.reasoningEffort
+    : null;
+  return { chosenCtx, chosenOut, thinking, reasoningEffort, warnings, maxCtx, maxOut, winOpts, outOpts };
 }
 
 function formatEntryLine(idx, m, currentModel) {
@@ -528,6 +539,7 @@ function createChatCommandController() {
         max_tokens: settings.chosenOut,
         supports_vision: Boolean(caps.vision),
         qoder_thinking: settings.thinking,
+        ...(settings.reasoningEffort ? { qoder_reasoning_effort: settings.reasoningEffort } : {}),
       },
     };
   }

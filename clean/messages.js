@@ -16,10 +16,11 @@ function textAndImages(parts, images) {
   requireField(Array.isArray(parts), 'Expected a string or content blocks.');
   const blocks = parts.map(p => {
     if (p?.type === 'text' && typeof p.text === 'string') return {type:'text',text:p.text};
+    if (images && p?.type === 'document' && p.source && typeof p.source === 'object') return p;
     requireField(images && p?.type === 'image' && p.source?.type === 'base64', 'Unsupported content block.');
     return p;
   });
-  return blocks.some(b => b.type === 'image') ? blocks : blocks.map(b=>b.text).join('\n');
+  return blocks.some(b => b.type === 'image' || b.type === 'document') ? blocks : blocks.map(b=>b.text).join('\n');
 }
 
 function chatBody(body, count) {
@@ -89,6 +90,7 @@ function fromChat(data) {
   const result = start(data.model,data.usage);
   const {message,finish_reason} = data.choices[0];
   result.stop_reason = reason(finish_reason);
+  if (message.reasoning_content) result.content.push({type:'thinking',thinking:message.reasoning_content,signature:''});
   if (message.content) result.content.push({type:'text',text:message.content});
   for (const c of message.tool_calls || []) {
     result.content.push({type:'tool_use',id:c.id,name:c.function.name,input:JSON.parse(c.function.arguments)});
@@ -102,7 +104,7 @@ function adaptResponse(req,res,next) {
   const json = res.json.bind(res);
   const write = res.write.bind(res);
   const end = res.end.bind(res);
-  let index = 0, textOpen = false, stop = 'stop', usage, started = false;
+  let index = 0, textOpen = false, thinkingOpen = false, stop = 'stop', usage, started = false;
   res.json = data => json(data?.error ? errorBody(res.statusCode,data.error.message)
     : data?.choices ? fromChat(data) : data);
   function emit(type,fields={}) {
@@ -111,6 +113,7 @@ function adaptResponse(req,res,next) {
   function closeBlock() {
     emit('content_block_stop',{index:index++});
     textOpen = false;
+    thinkingOpen = false;
   }
   res.write = frame => {
     if (!String(frame).startsWith('data: ')) return write(frame);
@@ -124,13 +127,20 @@ function adaptResponse(req,res,next) {
     if (!choice) return true;
     if (choice.finish_reason) stop = choice.finish_reason;
     const delta = choice.delta;
+    if (delta.reasoning_content) {
+      if (textOpen) closeBlock();
+      if (!thinkingOpen) emit('content_block_start',{index,content_block:{type:'thinking',thinking:''}});
+      thinkingOpen = true;
+      emit('content_block_delta',{index,delta:{type:'thinking_delta',thinking:delta.reasoning_content}});
+    }
     if (delta.content) {
+      if (thinkingOpen) closeBlock();
       if (!textOpen) emit('content_block_start',{index,content_block:{type:'text',text:''}});
       textOpen = true;
       emit('content_block_delta',{index,delta:{type:'text_delta',text:delta.content}});
     }
     for (const c of delta.tool_calls || []) {
-      if (textOpen) closeBlock();
+      if (thinkingOpen || textOpen) closeBlock();
       emit('content_block_start',{index,content_block:{type:'tool_use',id:c.id,name:c.function.name,input:{}}});
       emit('content_block_delta',{index,delta:{type:'input_json_delta',partial_json:c.function.arguments}});
       closeBlock();
@@ -142,7 +152,7 @@ function adaptResponse(req,res,next) {
     if (String(args[0]).trim() !== 'data: [DONE]') {
       emit('error',{error:errorBody(502,'Upstream stream interrupted.').error});
     } else {
-      if (textOpen) closeBlock();
+      if (thinkingOpen || textOpen) closeBlock();
       emit('message_delta',{delta:{stop_reason:reason(stop),stop_sequence:null},
         usage:{input_tokens:usage?.prompt_tokens ?? 0, output_tokens:usage?.completion_tokens ?? 0}});
       emit('message_stop');

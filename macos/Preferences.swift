@@ -71,6 +71,7 @@ struct Counts: Decodable, Identifiable {
     var lastAt: String?
     var toolRequests, toolRetries, totalRetries: Int?
     var toolRetryRate: Double?
+    var totalCredits, avgCredits, lastCredits: Double?
 
     var totalCount: Int { total ?? (success + failed) }
     var computedSuccessRate: Double? {
@@ -85,12 +86,14 @@ struct Totals: Decodable {
     var avgMs: Int?
     var toolRequests, toolRetries: Int
     var toolRetryRate: Double?
+    var totalCredits: Double?
 }
 struct Latest: Decodable {
     var model: String
     var ok: Bool
     var ms: Int
     var tools, retries: Int?
+    var credits: Double?
     var thinking, reasoningEffort: String?
     var thinkingBudget, contextWindow, maxOutputTokens: Int?
 }
@@ -124,18 +127,29 @@ struct ProbeStatus: Decodable {
     var progress: ProbeProgress?
     var last_error: String?
 }
+struct CliStatusInfo: Decodable {
+    var logged_in: Bool?
+    var version: String?
+    var auth_source: String?
+    var user_type: String?
+    var login_method: String?
+    var update_available: Bool?
+    var latest_version: String?
+    var updating: Bool?
+}
 struct Snapshot: Decodable {
     var models: [Available]
     var config: Configuration
     var stats: Metrics
     var probe: ProbeStatus?
+    var cliStatus: CliStatusInfo?
     var saved: Bool
     var error: String?
     var hermesResult: HermesSetupResult?
 }
 
 @MainActor
-final class PanelStore: ObservableObject {
+final class PanelStore: NSObject, ObservableObject, NSWindowDelegate {
     @Published var snapshot: Snapshot?
     @Published var draft = Configuration() { didSet { if oldValue != draft { notice = "" } } }
     @Published var selected = "auto"
@@ -143,11 +157,12 @@ final class PanelStore: ObservableObject {
     @Published var notice = ""
     @Published var saving = false
     var onHermesSetupResult: ((HermesSetupResult) -> Void)?
+    var onSnapshotUpdate: ((Snapshot) -> Void)?
     private var window: NSWindow?
-    private var timer: Timer?
 
     func start() {
         DispatchQueue.global(qos: .utility).async {
+            // Blocks in kernel pipe at 0% CPU until parent pushes a state snapshot or exits.
             while let line = readLine() {
                 guard let value = try? JSONDecoder().decode(Snapshot.self, from: Data(line.utf8)) else { continue }
                 DispatchQueue.main.async { self.receive(value) }
@@ -170,11 +185,14 @@ final class PanelStore: ObservableObject {
             onHermesSetupResult?(result)
         }
         snapshot = value
+        onSnapshotUpdate?(value)
     }
 
-    func refresh() { print("{}"); fflush(stdout) }
+    func refresh() { print("{\"windowOpen\":true}"); fflush(stdout) }
     func setupHermes() { print("{\"setupHermes\":true}"); fflush(stdout) }
     func resetStats() { print("{\"resetStats\":true}"); fflush(stdout) }
+    func checkCliUpdate() { print("{\"checkCliUpdate\":true}"); fflush(stdout) }
+    func updateCli() { print("{\"updateCli\":true}"); fflush(stdout) }
     func probeModels(force: Bool = false) {
         print("{\"probeModels\":true,\"force\":\(force ? "true" : "false")}")
         fflush(stdout)
@@ -187,6 +205,14 @@ final class PanelStore: ObservableObject {
         fflush(stdout)
     }
 
+    func windowWillClose(_ notification: Notification) {
+        // Unsubscribe per-request UI pushes and release SwiftUI view graph / Metal backing store when closed!
+        print("{\"windowOpen\":false}")
+        fflush(stdout)
+        window?.contentViewController = nil
+        window = nil
+    }
+
     func show(_ page: Int) {
         tab = page
         if window == nil {
@@ -195,13 +221,9 @@ final class PanelStore: ObservableObject {
             panel.title = "Qoder Proxy"
             panel.styleMask = [.titled,.closable,.miniaturizable]
             panel.isReleasedWhenClosed = false
+            panel.delegate = self
             panel.center()
             window = panel
-            timer = Timer.scheduledTimer(withTimeInterval: 2, repeats:true) { [weak self] _ in
-                Task { @MainActor in
-                    if self?.window?.isVisible == true { self?.refresh() }
-                }
-            }
         }
         if window?.isVisible != true, let snapshot { draft = snapshot.config; notice = "" }
         refresh()
@@ -407,13 +429,20 @@ struct ModelList: View {
                     Text("正在探测模型能力 \(prog.completed)/\(prog.total)" + (prog.current.map { "（\($0)）" } ?? ""))
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 } else {
-                    let cliVer = info.probe?.probed_cli_version ?? info.probe?.last_cli_version
+                    let cliVer = info.cliStatus?.version ?? info.probe?.probed_cli_version ?? info.probe?.last_cli_version
                     let verPart = cliVer.map { "CLI \($0) · " } ?? ""
-                    Text(probedAt.map { "\(verPart)每日检测版本变化自动重测 · 最近实测 \($0)" }
+                    Text(probedAt.map { "\(verPart)每日自动重测 · 最近实测 \($0)" }
                          ?? "\(verPart)每日检测版本变化自动重测")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
+                if info.cliStatus?.update_available == true, let latest = info.cliStatus?.latest_version {
+                    Button(info.cliStatus?.updating == true ? "升级中…" : "升级 CLI (\(latest))") {
+                        store.updateCli()
+                    }
+                    .controlSize(.small)
+                    .disabled(info.cliStatus?.updating == true)
+                }
                 Button(info.probe?.probing == true ? "探测中…" : "立即重测") {
                     store.probeModels(force: true)
                 }
@@ -650,6 +679,9 @@ struct ModelStatsView: View {
                                     } else {
                                         CapPill(text: "无工具调用", tint: .secondary)
                                     }
+                                    if let cred = row.totalCredits, cred > 0 {
+                                        CapPill(text: String(format: "积分 %.2f", cred), tint: .indigo)
+                                    }
                                     Spacer()
                                 }
                                 HStack(spacing: 10) {
@@ -783,8 +815,17 @@ struct PreferencesView: View {
                 }
                 Picker("思考强度",selection:p.reasoningEffort) {
                     Text("跟随默认").tag(String?.none)
-                    ForEach(["low","medium","high","max"],id:\.self) { effort in
-                        Text(["low":"低","medium":"中","high":"高","max":"最高"][effort]!).tag(Optional(effort))
+                    ForEach(["auto","none","low","medium","high","xhigh","max","ultracode"],id:\.self) { effort in
+                        Text([
+                            "auto":"自动 (auto)",
+                            "none":"关闭 (none)",
+                            "low":"低 (low)",
+                            "medium":"中 (medium)",
+                            "high":"高 (high)",
+                            "xhigh":"超高 (xhigh)",
+                            "max":"最高 (max)",
+                            "ultracode":"极客编码 (ultracode)"
+                        ][effort]!).tag(Optional(effort))
                     }
                 }.disabled(p.wrappedValue.thinking == "disabled")
                 PresetSlider("思考预算", budgets.isEmpty ? [512] : budgets, p.thinkingBudget)
