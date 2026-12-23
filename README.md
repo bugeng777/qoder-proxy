@@ -395,6 +395,12 @@ http://127.0.0.1:3000/ui
 npm test
 ```
 
+## 贡献者
+
+[OpenAI Codex](https://github.com/codex) 参与了 macOS 独立应用开发、安装包制作和项目文档编写。
+
+[查看全部贡献者](https://github.com/bugeng777/qoder-proxy/graphs/contributors)
+
 ## 许可证
 
 MIT。详见 [LICENSE](LICENSE)。

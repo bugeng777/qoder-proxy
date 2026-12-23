@@ -365,6 +365,12 @@ http://127.0.0.1:3000/ui
 npm test
 ```
 
+## Contributors
+
+[OpenAI Codex](https://github.com/codex) contributed to the standalone macOS app, DMG packaging, and project documentation.
+
+[View all contributors](https://github.com/bugeng777/qoder-proxy/graphs/contributors)
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
