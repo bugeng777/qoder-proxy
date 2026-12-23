@@ -4,11 +4,11 @@
 
 [English](README.en.md) · [本地 API](LOCAL-API.md) · [Hermes 插件](hermes-plugin/README.md)
 
-![闲时打个盹，请求来了，开工！菜单栏不轮询，由 Rust 原生代理处理请求。](docs/images/native.jpg)
+![闲时打个盹，请求来了，开工！菜单栏不轮询，由 Rust 原生代理处理请求。](docs/images/native-1440.jpg)
 
-![思考强度分 8 档，可按模型设置和查看积分用量。](docs/images/effort.jpg)
+![思考强度分 8 档，可按模型设置和查看积分用量。](docs/images/effort-1440.jpg)
 
-![实时转发思考流，部分模型的输出上限可设到 384K。](docs/images/stream.jpg)
+![实时转发思考流，部分模型的输出上限可设到 384K。](docs/images/stream-1440.jpg)
 
 ## 在 Mac 上使用
 
@@ -19,9 +19,9 @@
 <details>
 <summary>查看 Mac 应用截图</summary>
 
-![模型列表和能力筛选](docs/images/models.png)
+![模型列表和能力筛选](docs/images/models-1440.png)
 
-![按模型调整思考强度、上下文窗口和输出长度](docs/images/settings.png)
+![按模型调整思考强度、上下文窗口和输出长度](docs/images/settings-1440.png)
 
 </details>
 

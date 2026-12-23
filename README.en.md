@@ -4,7 +4,7 @@ Use Qoder in your favorite AI client on Mac through a local OpenAI or Anthropic-
 
 [中文说明](README.md) · [Local API](LOCAL-API.md) · [Hermes](hermes-plugin/README.md)
 
-![Filter models by image support, context window and reasoning controls](docs/images/models.png)
+![Filter models by image support, context window and reasoning controls](docs/images/models-1440.png)
 
 ## On macOS
 
@@ -12,7 +12,7 @@ Open **Qoder Proxy.app** and sign in from the **Q** menu. Copy the base URL (`ht
 
 Adjust reasoning and output limits per model, then check response times and credit usage in the statistics panel.
 
-![Per-model settings in the macOS app](docs/images/settings.png)
+![Per-model settings in the macOS app](docs/images/settings-1440.png)
 
 For personal, local compatibility testing only. Model requests still go to Qoder using your own account. This is an independent project. Public hosting, account sharing and resale are prohibited.
 
