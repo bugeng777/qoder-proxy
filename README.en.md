@@ -1,4 +1,23 @@
-# Qorder Proxy
+# Qoder Proxy
+
+Use Qoder in your favorite AI client on Mac through a local OpenAI or Anthropic-compatible API.
+
+[中文说明](README.md) · [Local API](LOCAL-API.md) · [Hermes](hermes-plugin/README.md)
+
+![Filter models by image support, context window and reasoning controls](docs/images/models.png)
+
+## On macOS
+
+Open **Qoder Proxy.app** and sign in from the **Q** menu. Copy the base URL (`http://127.0.0.1:8317/v1`), API key and model ID into your client. You can also connect Hermes directly from the menu.
+
+Adjust reasoning and output limits per model, then check response times and credit usage in the statistics panel.
+
+![Per-model settings in the macOS app](docs/images/settings.png)
+
+For personal, local compatibility testing only. Model requests still go to Qoder using your own account. This is an independent project. Public hosting, account sharing and resale are prohibited.
+
+<details>
+<summary>Disclaimer and usage restrictions</summary>
 
 ## Disclaimer
 
@@ -22,8 +41,6 @@ This project is not affiliated with Qoder.
 - No collecting, storing, or forwarding other people's Tokens
 - No providing, sharing, renting, reselling, or transferring accounts, Tokens, or quota
 
-[中文说明](README.md)
-
 ## Project Scope
 
 This project adapts the Qoder CLI (`qoderclicn` or `qodercli`) into a local-only OpenAI / Anthropic-compatible HTTP interface for studying protocol differences across local clients, message formats, streaming responses, and tool call schemas.
@@ -35,7 +52,9 @@ Two backends are supported:
 
 It is not an official API, does not imply official authorization, and does not provide account, Token, or quota services. All model calls depend on the user's own Qoder authentication.
 
-## Quick Start
+</details>
+
+## Run the Node.js version from source
 
 Requires Node.js 18+ and Qoder CLI.
 

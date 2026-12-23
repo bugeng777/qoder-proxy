@@ -1,4 +1,34 @@
-# Qorder Proxy
+# Qoder Proxy
+
+在 Mac 上，把 Qoder 接到你常用的 AI 客户端。支持 OpenAI 和 Anthropic 兼容接口。
+
+[English](README.en.md) · [本地 API](LOCAL-API.md) · [Hermes 插件](hermes-plugin/README.md)
+
+![闲时打个盹，请求来了，开工！菜单栏不轮询，由 Rust 原生代理处理请求。](docs/images/native.jpg)
+
+![思考强度分 8 档，可按模型设置和查看积分用量。](docs/images/effort.jpg)
+
+![实时转发思考流，部分模型的输出上限可设到 384K。](docs/images/stream.jpg)
+
+## 在 Mac 上使用
+
+1. 打开 **Qoder Proxy.app**，点击菜单栏的 **Q**。首次使用时，选择「登录 Qoder…」。
+2. 在菜单里复制接口地址 `http://127.0.0.1:8317/v1` 和 API Key，填入支持自定义地址的客户端。
+3. 打开「模型列表」，复制模型 ID 到客户端，就可以开始对话。使用 Hermes 时，也可以直接选择「一键接入 Hermes」。
+
+<details>
+<summary>查看 Mac 应用截图</summary>
+
+![模型列表和能力筛选](docs/images/models.png)
+
+![按模型调整思考强度、上下文窗口和输出长度](docs/images/settings.png)
+
+</details>
+
+仅供个人在本机做兼容性实验。需使用自己的 Qoder 账号，模型请求仍会发送到 Qoder。本项目与 Qoder 官方无关，禁止公网部署、多人共享和转售。
+
+<details>
+<summary>使用限制与免责声明</summary>
 
 ## 免责声明
 
@@ -22,24 +52,15 @@
 - 禁止收集、保存或转发他人的 Token
 - 禁止提供、共享、出租、转售任何账号、Token 或额度
 
-[English](README.en.md)
+</details>
 
-## 项目定位
+<details>
+<summary>本地代理、模型能力与 Hermes 接入详情</summary>
 
-本项目把 Qoder CLI（`qoderclicn` 或 `qodercli`）适配为仅供本机访问的 OpenAI / Anthropic 兼容 HTTP 接口，用于研究不同客户端协议、消息格式、流式响应和工具调用格式之间的差异。
+macOS App 内置 Rust 代理、Node.js 和 Qoder CLI。也可以从源码运行 `./scripts/local-api.sh start`。两种方式默认使用同一个端口，请选择一种启动。
 
-### 本地 8317 代理（Rust 原生超低功耗引擎）与 Hermes Agent 零侵入接入
+[本地 API 文档](LOCAL-API.md)列出了思考强度、重试次数、流式响应、积分统计和附件格式。实际输出长度取决于模型和上下文窗口。
 
-本项目包含独立本地代理入口（`scripts/local-api.sh`，监听 `http://127.0.0.1:8317/v1`）、**Rust 单线程原生守护进程（`rust/ -> qorder-proxyd`）+ 零轮询事件驱动 macOS 菜单栏控制面板**、19 模型能力探测，以及零侵入 [Hermes Agent 插件](hermes-plugin/README.md)（不改动 Hermes 核心源码，随时无痛 `hermes update`）。
-
-- **百倍级超低能耗架构**：`./scripts/local-api.sh start` 默认自动构建并运行原生 `qorder-proxyd`（`tokio` 单线程 Reactor，常驻内存约 `3~4 MB`，单次请求代理开销 `<0.1 ms`，冷启动 `~3 ms`；`QorderStatus.app` 移除全部后台 HTTP/定时器轮询并在关窗时释放 SwiftUI 视图树，空闲 CPU 唤醒降低超 700 倍；384K 扩展输出改用持久化温暖配置目录，单次省去 ~8.5 秒重复解包；若未安装 Rust 工具链或设 `QODER_BACKEND_ENGINE=node` 自动回退 Node 引擎）。
-- **Qoder CLI 深度能力全覆盖**：
-  - 全量 8 档 `--reasoning-effort`（`auto, none, low, medium, high, xhigh, max, ultracode`）与 `--max-model-request-retries`（`0..5`）透传；
-  - 实时思考流转发（OpenAI `reasoning_content` 增量与汇总、Anthropic `thinking` / `thinking_delta` 块）；
-  - 精确积分消耗（`X-Qoder-Credits` 响应头 + 分模型累计/单次积分统计）与缓存命中 Token（`usage.prompt_tokens_details.cached_tokens`）；
-  - 内联图片 + 任意文件/文档附件（`type: "file" | "input_file" | "document"` base64 自动挂载 `--attachment` 并用后即焚）；
-  - Schema 引导的工具参数类型自动矫正（修复数字/布尔/数组字符串化导致的 `invalid_arguments`）与“口头承诺未调工具”自动软重试；
-  - CLI 账号/版本状态与一键升级接口（`GET /v1/qoder/cli-status` 严格剥离个人隐私字段、`POST /v1/qoder/cli-update` 升级后自动触发能力重测）。
 - **方式 A（离线/全自动一键注入，推荐）**：启动代理后执行以下命令，或在 macOS 菜单栏 `Q` 图标点击 **「一键接入 Hermes」**：
   ```bash
   ./scripts/local-api.sh start
@@ -61,7 +82,9 @@
 
 它不是官方 API，不代表 Qoder 官方授权，也不提供任何账号、Token 或额度服务。所有请求都依赖使用者自行配置的个人 Qoder 认证。
 
-## 快速开始
+</details>
+
+## 从源码启动 Node.js 版本
 
 需要 Node.js 18+ 和 Qoder CLI。
 
