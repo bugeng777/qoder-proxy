@@ -588,7 +588,13 @@ async fn route_request(
     Ok(resp)
 }
 
+static APP_CLOSED: Notify = Notify::const_new();
+
 async fn spawn_menu_bar_bridge(shared: Arc<SharedState>) {
+    if std::env::var_os("QORDER_APP_STDIO").is_some() {
+        menu_bridge(shared, tokio::io::stdout(), tokio::io::stdin(), None);
+        return;
+    }
     let helper = shared
         .state_dir
         .join("QorderStatus.app/Contents/MacOS/QorderStatus");
@@ -605,13 +611,22 @@ async fn spawn_menu_bar_bridge(shared: Arc<SharedState>) {
         return;
     };
 
-    let Some(mut child_stdin) = child.stdin.take() else {
+    let Some(child_stdin) = child.stdin.take() else {
         return;
     };
     let Some(child_stdout) = child.stdout.take() else {
         return;
     };
 
+    menu_bridge(shared, child_stdin, child_stdout, Some(child));
+}
+
+fn menu_bridge(
+    shared: Arc<SharedState>,
+    mut child_stdin: impl tokio::io::AsyncWrite + Unpin + 'static,
+    child_stdout: impl tokio::io::AsyncRead + Unpin + 'static,
+    child: Option<tokio::process::Child>,
+) {
     // Event-driven push channel to child stdin (ZERO polling!)
     let (push_tx, mut push_rx) = tokio::sync::mpsc::unbounded_channel::<Option<Value>>();
     let _ = push_tx.send(None); // Push initial snapshot immediately!
@@ -737,7 +752,12 @@ async fn spawn_menu_bar_bridge(shared: Arc<SharedState>) {
 
             let _ = push_tx.send(Some(Value::Object(extra)));
         }
-        let _ = child.wait().await;
+        if let Some(mut child) = child {
+            let _ = child.wait().await;
+        } else {
+            // The app closed its command pipe or exited unexpectedly.
+            APP_CLOSED.notify_one();
+        }
     });
 }
 
@@ -871,7 +891,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let local_set = tokio::task::LocalSet::new();
     local_set
         .run_until(async move {
-            if !warmed {
+            if !warmed && std::env::var_os("QORDER_APP_STDIO").is_none() {
                 let _ = refresh_models(&shared).await;
             }
 
@@ -881,9 +901,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Ok(pf) = std::env::var("QODER_PORT_FILE_INTERNAL") {
                 let _ = fs::write(pf, bound_port.to_string());
             }
-            println!("Listening on loopback {bound_port} (native rust single-thread)");
+            if std::env::var_os("QORDER_APP_STDIO").is_none() {
+                println!("Listening on loopback {bound_port} (native rust single-thread)");
+            }
 
-            if warmed {
+            if warmed || std::env::var_os("QORDER_APP_STDIO").is_some() {
                 let s_init = Arc::clone(&shared);
                 tokio::task::spawn_local(async move {
                     let _ = refresh_models(&s_init).await;
@@ -957,6 +979,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 .await;
                         });
                     }
+                    _ = APP_CLOSED.notified() => break,
                     _ = tokio::signal::ctrl_c() => {
                         break;
                     }

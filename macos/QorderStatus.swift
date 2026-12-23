@@ -7,9 +7,13 @@ final class ProxyStatus: NSObject, NSApplicationDelegate {
     private let cliInfoItem = NSMenuItem(title: "Qoder CLI · 检测中", action: nil, keyEquivalent: "")
     private let base = "http://127.0.0.1:8317/v1"
     private let panel = PanelStore()
+    #if STANDALONE
+    private let service = AppService()
+    #else
     private let parent = getppid()
     private let label = "local.qorder.openapi"
     private var changingService = false
+    #endif
     private var healthy: Bool?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -35,12 +39,22 @@ final class ProxyStatus: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         add("一键接入 Hermes", "puzzlepiece.extension", #selector(setupHermes))
         menu.addItem(.separator())
+        #if STANDALONE
+        add("登录 Qoder…", "person.crop.circle", #selector(login))
+        add("登录时启动", "power", #selector(toggleLogin))
+        menu.items.last?.state = service.loginState
+        menu.addItem(.separator())
+        #endif
         add("重启代理", "arrow.clockwise", #selector(restartProxy))
         add("关闭代理", "power", #selector(stopProxy))
         item.menu = menu
 
         // Event-driven status pushed over parent stdio pipe (0 HTTP polling, 0 idle timers).
+        #if STANDALONE
+        render(nil)
+        #else
         render(parent > 1 ? true : nil)
+        #endif
         panel.onSnapshotUpdate = { [weak self] snap in
             guard let self else { return }
             if self.healthy != true { self.render(true) }
@@ -58,7 +72,16 @@ final class ProxyStatus: NSObject, NSApplicationDelegate {
         panel.onHermesSetupResult = { [weak self] result in
             self?.report(result.ok ? "Hermes 接入完成" : "Hermes 接入失败", info: result.message)
         }
+        #if STANDALONE
+        service.onFailure = { [weak self] message in
+            self?.render(false)
+            self?.report("代理启动失败", info: message)
+        }
+        panel.sendCommand = { [weak self] line in self?.service.send(line) }
+        service.start(panel)
+        #else
         panel.start()
+        #endif
     }
 
     @objc private func openModels() { panel.show(2) }
@@ -72,8 +95,12 @@ final class ProxyStatus: NSObject, NSApplicationDelegate {
     }
 
     @objc private func copyKey() {
+        #if STANDALONE
+        let file = service.state.appendingPathComponent("api-key")
+        #else
         let file = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".local/state/qorder-local/api-key")
+        #endif
         guard let raw = try? String(contentsOf: file, encoding: .utf8),
               !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             report("无法读取 API Key")
@@ -93,6 +120,24 @@ final class ProxyStatus: NSObject, NSApplicationDelegate {
         alert.runModal()
     }
 
+    #if STANDALONE
+    @objc private func login() { service.login() }
+    @objc private func toggleLogin(_ sender: NSMenuItem) {
+        do { try service.toggleLogin() }
+        catch { report("无法更改登录项", info: error.localizedDescription) }
+        sender.state = service.loginState
+    }
+    @objc private func restartProxy() {
+        render(nil)
+        service.restart(panel)
+    }
+    @objc private func stopProxy() { NSApp.terminate(nil) }
+    func applicationWillTerminate(_ notification: Notification) { service.stop() }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { openSettings() }
+        return true
+    }
+    #else
     @objc private func restartProxy() {
         control(["kickstart", "-k", "gui/\(getuid())/\(label)"])
     }
@@ -121,6 +166,8 @@ final class ProxyStatus: NSObject, NSApplicationDelegate {
             report("无法调用 launchctl")
         }
     }
+
+    #endif
 
     private func render(_ ok: Bool?) {
         healthy = ok

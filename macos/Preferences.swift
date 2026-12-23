@@ -160,6 +160,12 @@ final class PanelStore: NSObject, ObservableObject, NSWindowDelegate {
     var onSnapshotUpdate: ((Snapshot) -> Void)?
     private var window: NSWindow?
 
+    var sendCommand: ((String) -> Void)?
+    private func send(_ line: String) {
+        if let sendCommand { sendCommand(line) }
+        else { print(line); fflush(stdout) }
+    }
+
     func start() {
         DispatchQueue.global(qos: .utility).async {
             // Blocks in kernel pipe at 0% CPU until parent pushes a state snapshot or exits.
@@ -188,27 +194,25 @@ final class PanelStore: NSObject, ObservableObject, NSWindowDelegate {
         onSnapshotUpdate?(value)
     }
 
-    func refresh() { print("{\"windowOpen\":true}"); fflush(stdout) }
-    func setupHermes() { print("{\"setupHermes\":true}"); fflush(stdout) }
-    func resetStats() { print("{\"resetStats\":true}"); fflush(stdout) }
-    func checkCliUpdate() { print("{\"checkCliUpdate\":true}"); fflush(stdout) }
-    func updateCli() { print("{\"updateCli\":true}"); fflush(stdout) }
+    func refreshIfVisible() { if window?.isVisible == true { refresh() } }
+    func refresh() { send("{\"windowOpen\":true}") }
+    func setupHermes() { send("{\"setupHermes\":true}") }
+    func resetStats() { send("{\"resetStats\":true}") }
+    func checkCliUpdate() { send("{\"checkCliUpdate\":true}") }
+    func updateCli() { send("{\"updateCli\":true}") }
     func probeModels(force: Bool = false) {
-        print("{\"probeModels\":true,\"force\":\(force ? "true" : "false")}")
-        fflush(stdout)
+        send("{\"probeModels\":true,\"force\":\(force ? "true" : "false")}")
     }
     func save() {
         guard let data = try? JSONEncoder().encode(["save":draft]) else { return }
         saving = true
         notice = ""
-        print(String(decoding:data,as:UTF8.self))
-        fflush(stdout)
+        send(String(decoding:data,as:UTF8.self))
     }
 
     func windowWillClose(_ notification: Notification) {
         // Unsubscribe per-request UI pushes and release SwiftUI view graph / Metal backing store when closed!
-        print("{\"windowOpen\":false}")
-        fflush(stdout)
+        send("{\"windowOpen\":false}")
         window?.contentViewController = nil
         window = nil
     }
